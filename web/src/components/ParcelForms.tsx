@@ -83,7 +83,7 @@ export function ParcelModal({ parcel, initialNumber = '', onClose, onSaved }: { 
   return (
     <Modal title={editing ? 'Change the parcel' : 'Add a parcel'} onClose={onClose} className="parcel-modal">
       <form onSubmit={submit} className="stack form-grid">
-        <Field label="Tracking number" help={editing ? undefined : 'Paste it from the shipping email or the shop. No number? Leave it empty and give the parcel a name.'}>
+        <Field label="Tracking number" help={editing ? undefined : <>Paste it from the shipping email or the shop. No number? Leave it empty and give the parcel a name. Ordered on AliExpress? <Link to="/import/aliexpress" onClick={onClose}>Bring in all your orders</Link>.</>}>
           <input value={f.tracking_number} onChange={e => set('tracking_number', e.target.value)} autoFocus={!editing} placeholder="e.g. LP00123456789012" autoComplete="off" spellCheck={false} className="mono-input" />
         </Field>
         <div className={`detect-line small ${det ? '' : 'is-empty'}`} aria-live="polite">

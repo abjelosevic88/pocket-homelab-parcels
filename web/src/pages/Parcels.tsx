@@ -1,6 +1,6 @@
 // Parcels: on the way, delivered or archived; search, shop and direction filters.
 import { useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, V1 } from '../lib/api'
 import { useOnChange } from '../lib/data'
 import type { Parcel } from '../lib/types'
@@ -36,7 +36,7 @@ export default function Parcels() {
     <div className="stack loose">
       <div className="page-header">
         <div className="grow"><h1>Parcels</h1><div className="sub">{data ? `${data.total} ${view === 'active' ? 'on the way' : view === 'delivered' ? 'delivered, not yet archived' : view === 'archived' ? 'in the archive' : 'parcels'}` : ' '}</div></div>
-        <div className="actions hide-xs"><button type="button" className="btn primary" onClick={() => openAdd()}><Icon name="plus" size={15} />Add a parcel</button></div>
+        <div className="actions hide-xs"><Link to="/import/aliexpress" className="btn"><Icon name="download" size={15} />AliExpress orders</Link><button type="button" className="btn primary" onClick={() => openAdd()}><Icon name="plus" size={15} />Add a parcel</button></div>
       </div>
       <div className="scroll-x"><Segmented value={view} onChange={v => setParam('view', v === 'active' ? '' : v)} options={viewOptions} label="Which parcels" /></div>
       <div className="row wrap filters">

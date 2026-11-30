@@ -27,6 +27,7 @@ export default function Overview() {
             <p className="muted">With Pocket Mail connected, it finds tracking numbers in your email by itself.</p>
             <div className="row wrap mt">
               <button type="button" className="btn primary" onClick={() => openAdd()}><Icon name="plus" size={15} />Add a parcel</button>
+              <Link to="/import/aliexpress" className="btn"><Icon name="download" size={15} />Import AliExpress orders</Link>
               {!mailOn && <Link to="/settings/apps" className="btn"><Icon name="mail" size={15} />Connect Pocket Mail</Link>}
               <Link to="/settings/tracking" className="btn ghost"><Icon name="route" size={15} />Tracking settings</Link>
             </div>

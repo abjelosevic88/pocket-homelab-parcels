@@ -403,3 +403,11 @@ a.list-row:hover, .list-row:has(> a.row-main:hover) { background: var(--hover); 
 @media (max-width: 640px) {
   .set-section .two-col.tight { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Import AliExpress orders */
+label.list-row { cursor: pointer; }
+label.list-row.is-quiet { cursor: default; }
+.ali-check { margin-top: 3px; width: 16px; height: 16px; flex: 0 0 auto; accent-color: var(--accent); }
+.ali-steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.bookmarklet { cursor: grab; }
+.find-meta .badge { margin-right: 2px; vertical-align: 1px; }

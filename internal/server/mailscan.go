@@ -191,6 +191,16 @@ func (s *Server) readEmail(ctx context.Context, uid int64, st store.Settings, m 
 			}
 			continue
 		}
+		// an order followed without its number yet (an AliExpress order
+		// brought in from the orders page): the email gives it the number
+		if p := s.orderWithoutNumber(ctx, uid, st, sh); p != nil {
+			f.State, f.ParcelID = "updated", &p.ID
+			if fresh, _ := s.store.SaveFind(ctx, uid, &f); fresh {
+				s.mailNews(ctx, uid, p, sh, m, at)
+				res.Updated++
+			}
+			continue
+		}
 		if sh.Status == track.StatusDelivered || sh.Status == track.StatusReturned {
 			// an old parcel that already arrived: nothing to follow
 			f.State = "dismissed"
@@ -211,6 +221,29 @@ func (s *Server) readEmail(ctx context.Context, uid int64, st store.Settings, m 
 			res.Found++
 		}
 	}
+}
+
+// orderWithoutNumber gives the email's tracking number to the parcel with
+// the email's order number that has none yet, and returns it; nil when
+// there is no such parcel.
+func (s *Server) orderWithoutNumber(ctx context.Context, uid int64, st store.Settings, sh track.Shipment) *store.Parcel {
+	if sh.Order == "" || sh.Number == "" {
+		return nil
+	}
+	p, err := s.store.ParcelByOrder(ctx, uid, sh.Order, true)
+	if err != nil {
+		return nil
+	}
+	p.TrackingNumber, p.Carrier = sh.Number, firstNonEmpty(sh.Carrier, track.Detect(sh.Number))
+	p.ProviderRef, p.CheckError, p.NextCheckAt = "", "", ""
+	p.Provider = s.providerFor(st, *p)
+	if err := s.store.UpdateParcel(ctx, uid, p); err != nil {
+		return nil
+	}
+	if p.Provider != "" {
+		s.checkSoon(uid, p.ID)
+	}
+	return p
 }
 
 // mailNews adds what an email says to a parcel's timeline; it reports

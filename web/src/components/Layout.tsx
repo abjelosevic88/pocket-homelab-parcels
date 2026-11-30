@@ -100,6 +100,7 @@ function Shell() {
     { id: 'delivered', label: 'Delivered parcels', icon: 'check-circle', hint: 'D', keywords: 'arrived history', run: () => navigate('/parcels?view=delivered') },
     { id: 'archive', label: 'Archive', icon: 'archive', keywords: 'old past', run: () => navigate('/parcels?view=archived') },
     { id: 'email', label: 'Found in your email', icon: 'mail', hint: 'E', keywords: 'pocket mail shipping emails finds', run: () => navigate('/email') },
+    { id: 'aliexpress', label: 'Import AliExpress orders', icon: 'download', keywords: 'aliexpress orders import bookmarklet cainiao', run: () => navigate('/import/aliexpress') },
     { id: 'returns', label: 'Send back', icon: 'undo', hint: 'R', keywords: 'returns refund deadline', run: () => navigate('/returns') },
     { id: 'stats', label: 'Stats', icon: 'chart', hint: 'S', keywords: 'shops carriers days spent', run: () => navigate('/stats') },
     { id: 'settings', label: 'Settings', icon: 'settings', hint: ',', run: () => navigate('/settings') },

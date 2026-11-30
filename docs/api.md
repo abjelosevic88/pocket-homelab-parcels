@@ -43,7 +43,16 @@ Tracking: with a 17TRACK key (Settings → Tracking, per person) every number is
 | `POST /finds/{id}/dismiss` | Not a parcel to follow |
 | `POST /mail/scan` | Look through new email now → `{ok, result: {read, found, added, updated}}` |
 
-Every half hour Parcels reads the new receipts and updates in Pocket Mail (and searches for "tracking", "shipped", "pošiljka"). Numbers are found by their shape (UPU `RR123456785CN`, UPS `1Z…`, Cainiao `LP…`, DHL `JJD…`…), right after a tracking word in several languages, or in a carrier's tracking link; the person's AI reads only shipping emails the patterns found nothing in, and a number it gives that is not in the email is dropped. An email about a parcel already followed ("delivered", "ready for pick-up") becomes a step in its timeline.
+Every half hour Parcels reads the new receipts and updates in Pocket Mail (and searches for "tracking", "shipped", "pošiljka"). Numbers are found by their shape (UPU `RR123456785CN`, UPS `1Z…`, Cainiao `LP…`, DHL `JJD…`…), right after a tracking word in several languages, or in a carrier's tracking link; the person's AI reads only shipping emails the patterns found nothing in, and a number it gives that is not in the email is dropped. An email about a parcel already followed ("delivered", "ready for pick-up") becomes a step in its timeline. An email naming the order number of a parcel that has no tracking number yet (an AliExpress order brought in from the orders page) gives it that number.
+
+## AliExpress orders
+
+| Route | What |
+|---|---|
+| `POST /import/aliexpress/read {text, url?, cards?}` | Reads the orders on an AliExpress page — "My orders", an order's page or its tracking page — and says what importing each would do; nothing is saved. `cards` are the bookmarklet's one-block-per-order texts; without them `text` is cut at each order number. → `{orders: [{order_number, title, store, ordered_on, price, currency, state, status, closed, tracking_number, carrier, action: add|update|same|skip, why, parcel_id}]}` |
+| `POST /import/aliexpress {orders}` | Adds and updates the orders sent back from `/read` → `{added, updated, unchanged, skipped, parcels}` |
+
+AliExpress gives buyers no API, so the person brings the page: the bookmarklet on the Import AliExpress orders page sends the text of the AliExpress page they are on (nothing else, and only to this Parcels), or they paste it. Orders are known by their order number: reading a page again adds only new orders, gives known ones their tracking number (from the tracking page), marks finished ones delivered and archives closed ones that never shipped. New orders are added with shop "AliExpress", the item, store, day, price and currency; ones finished, closed or not paid are left out. English, French, German, Spanish, Italian, Portuguese, Dutch, Polish, Russian and Serbo-Croatian pages are read.
 
 ## The other Pocket apps
 

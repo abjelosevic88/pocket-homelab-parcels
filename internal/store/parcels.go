@@ -211,6 +211,16 @@ func (s *Store) ParcelByNumber(ctx context.Context, uid int64, number string) (*
 	return scanParcel(s.DB.QueryRowContext(ctx, `SELECT `+parcelCols+` FROM parcels WHERE user_id = ? AND tracking_number = ? AND tracking_number != ''`, uid, number))
 }
 
+// ParcelByOrder finds a person's parcel by its order number; with
+// noNumber, only one still waiting for its tracking number.
+func (s *Store) ParcelByOrder(ctx context.Context, uid int64, order string, noNumber bool) (*Parcel, error) {
+	q := `SELECT ` + parcelCols + ` FROM parcels WHERE user_id = ? AND order_number = ? AND order_number != ''`
+	if noNumber {
+		q += ` AND tracking_number = ''`
+	}
+	return scanParcel(s.DB.QueryRowContext(ctx, q+` ORDER BY id LIMIT 1`, uid, order))
+}
+
 // ParcelByExternal finds a parcel another app (or an import) created with this id.
 func (s *Store) ParcelByExternal(ctx context.Context, uid int64, source, ext string) (*Parcel, error) {
 	return scanParcel(s.DB.QueryRowContext(ctx, `SELECT `+parcelCols+` FROM parcels WHERE user_id = ? AND source = ? AND external_id = ? AND external_id != ''`, uid, source, ext))

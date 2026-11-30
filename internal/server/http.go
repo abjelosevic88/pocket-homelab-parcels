@@ -85,6 +85,8 @@ func (s *Server) Router() http.Handler {
 			r.Post("/finds/{id}/add", s.handleAddFind)
 			r.Post("/finds/{id}/dismiss", s.handleDismissFind)
 			r.Post("/mail/scan", s.handleScanMail)
+			r.Post("/import/aliexpress/read", s.handleAliRead)
+			r.Post("/import/aliexpress", s.handleAliImport)
 
 			// the other Pocket apps
 			r.Get("/links/money/accounts", s.handlePickMoneyAccounts)
