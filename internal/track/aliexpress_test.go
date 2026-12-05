@@ -207,3 +207,60 @@ func TestReadAliExpressNoLabel(t *testing.T) {
 		t.Errorf("title: %+v", got[1])
 	}
 }
+
+// The live orders page as of December 2026 (desktop, English): "Ref.
+// Number" and "Date", no "Order ID" anywhere.
+const aliOrdersLive2026 = `View all
+To pay (0)
+Processing (1)
+Processed (1)
+Completed
+Deleted orders
+Processing
+Date: Dec 5, 2026
+Ref. Number: 3078307379366097Copy
+Details
+Honghong Digital Technology Store
+Smart Display Screen Wireless Charging Powerbank for Magsafe iPhone 1...
+007 Silver, 5000mAh, China Mainland
+US $17.97
+x1
+Total:US $28.42
+Edit address
+Awaiting delivery
+Date: Nov 15, 2026
+Ref. Number: 3077643681796097
+Copy
+Details
+Choice | Shop1104699029 Store
+Guitar Luthier Tools Kit String Action Ruler Understring Radius Gauge Gui...
+A type 48 pcs kit
+US $30.64
+x1
+Total:US $30.64
+Confirm received
+Track status
+Completed
+Date: Aug 14, 2026
+Ref. Number: 3075898066656097
+Copy
+Details
+`
+
+func TestReadAliExpressLive2026(t *testing.T) {
+	got := ReadAliExpress(aliOrdersLive2026, "https://www.aliexpress.com/p/order/index.html", nil)
+	if len(got) != 3 {
+		t.Fatalf("want 3, got %+v", got)
+	}
+	a, b, c := got[0], got[1], got[2]
+	if a.Order != "3078307379366097" || a.Status != StatusPending || a.OrderedOn != "2026-12-05" || *a.Price != 2842 || a.Currency != "USD" ||
+		a.Store != "Honghong Digital Technology Store" || a.Title != "Smart Display Screen Wireless Charging Powerbank for Magsafe iPhone 1..." {
+		t.Errorf("processing: %+v", a)
+	}
+	if b.Order != "3077643681796097" || b.Status != StatusInTransit || b.OrderedOn != "2026-11-15" || *b.Price != 3064 || b.Store != "Shop1104699029 Store" || b.Title[:12] != "Guitar Luthi" {
+		t.Errorf("awaiting delivery: %+v", b)
+	}
+	if c.Order != "3075898066656097" || c.Status != StatusDelivered || c.OrderedOn != "2026-08-14" {
+		t.Errorf("completed: %+v", c)
+	}
+}

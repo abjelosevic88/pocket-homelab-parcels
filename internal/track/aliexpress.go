@@ -32,7 +32,7 @@ type AliOrder struct {
 }
 
 // aliOrderLabel introduces an order number on AliExpress pages and emails.
-var aliOrderLabel = regexp.MustCompile(`(?i)(?:order\s*(?:id|no\.?|number|#)|bestell(?:nummer|-?nr\.?|ungs?-?(?:id|nr\.?|nummer))|n(?:°|º|o\.?|uméro)\s*(?:de\s+)?commande|commande\s*(?:n°|nº|no\.?|#)?|id\s+de\s+(?:la\s+)?commande|n(?:ú|u)mero\s+(?:de|do)\s+pedido|(?:id|n\.?º?)\s+(?:del\s+|do\s+)?pedido|pedido\s*(?:n\.?º|nº|#)?|numero\s+(?:d[ie]l?l?['’]?\s*)?ordine|id\s+ordine|ordine\s*(?:n\.?|#)?|bestelnummer|bestel-?id|numer\s+zamówienia|nr\.?\s+zamówienia|номер\s+заказа|заказ\s*№?|sipariş\s+(?:no|numarası)|broj\s+narudžb[ea]|broj\s+narudzb[ea]|主订单号|订单号)\s*[:：#№]?\s*(\d{12,20})`)
+var aliOrderLabel = regexp.MustCompile(`(?i)(?:order\s*(?:id|no\.?|number|#)|ref(?:erence)?\.?\s*(?:number|no\.?|#)|bestell(?:nummer|-?nr\.?|ungs?-?(?:id|nr\.?|nummer))|n(?:°|º|o\.?|uméro)\s*(?:de\s+)?commande|commande\s*(?:n°|nº|no\.?|#)?|id\s+de\s+(?:la\s+)?commande|n(?:ú|u)mero\s+(?:de|do)\s+pedido|(?:id|n\.?º?)\s+(?:del\s+|do\s+)?pedido|pedido\s*(?:n\.?º|nº|#)?|numero\s+(?:d[ie]l?l?['’]?\s*)?ordine|id\s+ordine|ordine\s*(?:n\.?|#)?|bestelnummer|bestel-?id|numer\s+zamówienia|nr\.?\s+zamówienia|номер\s+заказа|заказ\s*№?|sipariş\s+(?:no|numarası)|broj\s+narudžb[ea]|broj\s+narudzb[ea]|主订单号|订单号)\s*[:：#№]?\s*(\d{12,20})`)
 
 // digitRun is a run of digits. An AliExpress order number is a run of 15
 // to 19 of them; not \b, since on the page the number is often glued to the
@@ -71,11 +71,14 @@ var aliStates = []struct {
 
 // aliNoise are the buttons and labels on an order card that are never the
 // thing ordered.
-var aliNoise = regexp.MustCompile(`(?i)^(?:copy|copier|kopieren|copiar|copia|kopiëren|kopiuj|копировать|kopiraj|order details?|view details|détails de la commande|bestelldetails|detalles del pedido|dettagli dell['’]ordine|detalhes do pedido|track(?: order)?|suivre(?: la commande)?|sendung verfolgen|seguir(?: pedido)?|traccia(?: ordine)?|rastrear(?: pedido)?|confirm (?:received|receipt)|confirmer la réception|erhalt bestätigen|confirmar recepción|conferma ricezione|add to cart|ajouter au panier|in den warenkorb|buy (?:this )?again|acheter à nouveau|erneut kaufen|volver a comprar|riacquista|comprar novamente|delete|supprimer|löschen|eliminar|elimina|more|plus|mehr|más|altro|mais|contact (?:seller|store)|contacter le vendeur|verkäufer kontaktieren|leave (?:feedback|a review)|laisser un avis|bewertung abgeben|dejar comentario|return/refund|returns?(?: & refunds?)?|refund|remboursement|rückerstattung|reembolso|rimborso|pay now|payer maintenant|jetzt bezahlen|pagar ahora|paga ora|cancel order|annuler la commande|bestellung stornieren|cancelar pedido|annulla ordine|view orders?|orders?|mes commandes|meine bestellungen|mis pedidos|i miei ordini|meus pedidos|all|tout|alle|todo|tutti|todos|x\s*\d+|\d+\s*x|qty:?\s*\d+|quantity:?\s*\d+|choice|plus|aliexpress)$`)
+var aliNoise = regexp.MustCompile(`(?i)^(?:copy|copier|kopieren|copiar|copia|kopiëren|kopiuj|копировать|kopiraj|order details?|view details|détails de la commande|bestelldetails|detalles del pedido|dettagli dell['’]ordine|detalhes do pedido|track(?: order)?|suivre(?: la commande)?|sendung verfolgen|seguir(?: pedido)?|traccia(?: ordine)?|rastrear(?: pedido)?|confirm (?:received|receipt)|edit address|change address|track status|details|détails|details? >|confirmer la réception|erhalt bestätigen|confirmar recepción|conferma ricezione|add to cart|ajouter au panier|in den warenkorb|buy (?:this )?again|acheter à nouveau|erneut kaufen|volver a comprar|riacquista|comprar novamente|delete|supprimer|löschen|eliminar|elimina|more|plus|mehr|más|altro|mais|contact (?:seller|store)|contacter le vendeur|verkäufer kontaktieren|leave (?:feedback|a review)|laisser un avis|bewertung abgeben|dejar comentario|return/refund|returns?(?: & refunds?)?|refund|remboursement|rückerstattung|reembolso|rimborso|pay now|payer maintenant|jetzt bezahlen|pagar ahora|paga ora|cancel order|annuler la commande|bestellung stornieren|cancelar pedido|annulla ordine|view orders?|orders?|mes commandes|meine bestellungen|mis pedidos|i miei ordini|meus pedidos|all|tout|alle|todo|tutti|todos|x\s*\d+|\d+\s*x|qty:?\s*\d+|quantity:?\s*\d+|choice|plus|aliexpress)$`)
 
-var aliDateLabel = regexp.MustCompile(`(?i)(?:order(?:ed)?\s*(?:date|time|on|placed)|placed\s+on|date\s+(?:de\s+(?:la\s+)?)?commande|commandé\s+le|commande\s+passée\s+le|bestelldatum|bestellt\s+am|fecha\s+(?:del\s+)?pedido|data\s+(?:dell['’]\s*)?ordine|data\s+do\s+pedido|besteldatum|data\s+zamówienia|дата\s+заказа|datum\s+narudžbe)\s*[:：]?\s*(.+)`)
+var aliDateLabel = regexp.MustCompile(`(?i)(?:^(?:date|datum|fecha|data|дата)\s*[:：]|order(?:ed)?\s*(?:date|time|on|placed)|placed\s+on|date\s+(?:de\s+(?:la\s+)?)?commande|commandé\s+le|commande\s+passée\s+le|bestelldatum|bestellt\s+am|fecha\s+(?:del\s+)?pedido|data\s+(?:dell['’]\s*)?ordine|data\s+do\s+pedido|besteldatum|data\s+zamówienia|дата\s+заказа|datum\s+narudžbe)\s*[:：]?\s*(.+)`)
 
 var aliStoreLabel = regexp.MustCompile(`(?i)^(?:store|seller|shop|boutique|vendeur|geschäft|shop name|store name|tienda|vendedor|negozio|venditore|loja|winkel|sklep|магазин|prodavač|trgovina)\s*[:：]\s*(.+)$`)
+
+// aliChoice is AliExpress's "Choice" badge in front of a store's name.
+var aliChoice = regexp.MustCompile(`(?i)^\W*choice\s*[|·•]\s*`)
 
 var aliStoreWord = regexp.MustCompile(`(?i)\b(?:store|shop|official|boutique|flagship|factory|mall|outlet|trading|co\.?,?\s*ltd|tienda|negozio|loja|geschäft|магазин)\b`)
 
@@ -362,8 +365,9 @@ func aliStore(lines []string) string {
 		if len(s) < 3 || len(s) > 60 || aliNoise.MatchString(s) || aliStateOf(s) != nil {
 			continue
 		}
-		if aliStoreWord.MatchString(s) && len(strings.Fields(s)) <= 6 {
-			return s
+		if aliStoreWord.MatchString(s) && len(strings.Fields(s)) <= 8 {
+			// "Choice | Shop1104699029 Store": the Choice badge is not the store
+			return strings.TrimSpace(aliChoice.ReplaceAllString(s, ""))
 		}
 	}
 	return ""
