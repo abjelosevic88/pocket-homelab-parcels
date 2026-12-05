@@ -411,3 +411,4 @@ label.list-row.is-quiet { cursor: default; }
 .ali-steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
 .bookmarklet { cursor: grab; }
 .find-meta .badge { margin-right: 2px; vertical-align: 1px; }
+.ali-seen { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }

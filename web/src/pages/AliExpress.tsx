@@ -17,18 +17,26 @@ type AliOrder = {
   carrier_name: string; action: 'add' | 'update' | 'same' | 'skip'; why: string; parcel_id: number | null; parcel_title: string; url: string
 }
 type Page = { text: string; url: string; cards: string[] }
+type Seen = { chars: number; cards: number; numbers: number; page: string }
 
 const ORDERS_URL = 'https://www.aliexpress.com/p/order/index.html'
 
 // The bookmarklet: cuts the page into one block per order (the biggest box
-// around each order number that holds no other one), opens this page and
-// hands it the text once it says it is ready. Only text leaves the page,
-// and only to this Pocket Parcels.
+// around each order number, or each "Order details" link, that holds no
+// other order), opens this page and hands it the text once it says it is
+// ready. Order numbers are found as runs of 15 to 19 digits, not between
+// word edges: AliExpress glues the "Copy" button to them ("8190…012Copy").
+// Only text leaves the page, and only to this Pocket Parcels.
 function bookmarklet(origin: string): string {
-  const code = `(function(){var B=${JSON.stringify(origin)};var R=/\\b\\d{15,19}\\b/g;function ids(t){var m=(t||'').match(R)||[];return m.filter(function(v,i){return m.indexOf(v)===i})}
-var cards=[],seen={},els=document.body.querySelectorAll('*');for(var i=0;i<els.length;i++){var e=els[i];if(e.children.length>2)continue;var t=e.textContent||'';if(t.length>80)continue;var m=ids(t);if(m.length!==1||seen[m[0]])continue;var id=m[0],c=e;
-while(c.parentElement&&c.parentElement!==document.body){var p=c.parentElement,pm=ids(p.innerText);if(pm.some(function(x){return x!==id}))break;c=p}seen[id]=1;
-var l=[].map.call(c.querySelectorAll('a[href]'),function(a){return a.href}).filter(function(h){return /order/i.test(h)});cards.push((c.innerText||'')+'\\n'+l.join('\\n'))}
+  const code = `(function(){var B=${JSON.stringify(origin)};var L=/orderId=(\\d{12,20})/i;
+function ids(t){var m=(t||'').match(/\\d+/g)||[],o=[];m.forEach(function(v){if(v.length>=15&&v.length<=19&&o.indexOf(v)<0)o.push(v)});return o}
+function all(e){var o=ids(e.innerText);[].forEach.call(e.querySelectorAll('a[href]'),function(a){var m=L.exec(a.href);if(m&&o.indexOf(m[1])<0)o.push(m[1])});return o}
+var cards=[],seen={},els=document.body.querySelectorAll('*');for(var i=0;i<els.length;i++){var e=els[i],id=null;
+if(e.tagName==='A'){var lm=L.exec(e.href||'');if(lm)id=lm[1]}
+if(!id){if(e.children.length>2||/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(e.tagName))continue;var t=e.textContent||'';if(t.length>80)continue;var m=ids(t);if(m.length!==1)continue;id=m[0]}
+if(seen[id])continue;var c=e;
+while(c.parentElement&&c.parentElement!==document.body){var p=c.parentElement;if(all(p).some(function(x){return x!==id}))break;c=p}seen[id]=1;
+var l=[].map.call(c.querySelectorAll('a[href]'),function(a){return a.href});if(c.tagName==='A')l.push(c.href);l=l.filter(function(h){return /order/i.test(h)});cards.push((c.innerText||'')+'\\n'+l.join('\\n'))}
 var d={kind:'pocket-parcels-aliexpress',url:location.href,text:(document.body.innerText||'').slice(0,900000),cards:cards};
 var w=window.open(B+'/import/aliexpress?from=page','pocket-parcels-import');if(!w){alert('Pocket Parcels: allow pop-ups for this page, then click again.');return}
 window.addEventListener('message',function(e){if(e.source===w&&e.data==='pocket-parcels-ready')w.postMessage(d,B)})})()`
@@ -46,6 +54,7 @@ export default function AliExpressImport() {
   const [paste, setPaste] = useState('')
   const [reading, setReading] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [seen, setSeen] = useState<{ info: Seen; page: Page } | null>(null)
   const [done, setDone] = useState<{ added: number; updated: number; parcels: number[] } | null>(null)
   const link = useRef<HTMLAnchorElement>(null)
   const bm = useMemo(() => bookmarklet(window.location.origin), [])
@@ -57,8 +66,9 @@ export default function AliExpressImport() {
   const read = async (page: Page) => {
     setReading(true); setDone(null)
     try {
-      const r = await api.post<{ orders: AliOrder[] }>(`${V1}/import/aliexpress/read`, page)
+      const r = await api.post<{ orders: AliOrder[]; seen: Seen }>(`${V1}/import/aliexpress/read`, page)
       setOrders(r.orders)
+      setSeen(r.orders.length === 0 && r.seen ? { info: r.seen, page } : null)
       setPicked(new Set(r.orders.filter(o => o.action === 'add' || o.action === 'update').map(keyOf)))
       if (r.orders.length === 0) toast('No AliExpress orders on that page', 'err')
     } catch (e) { toast(errMsg(e), 'err') } finally { setReading(false) }
@@ -123,7 +133,14 @@ export default function AliExpressImport() {
               </label>)
           })}</div>
         </Card>
-      ) : orders && <Card><Empty title="No orders found" icon="package">That page had no AliExpress order numbers. Open “My orders” on AliExpress (or an order’s tracking page) and try again.</Empty></Card>}
+      ) : orders && <Card><Empty title="No orders found" icon="package">That page had no AliExpress order numbers. Open “My orders” on AliExpress (or an order’s tracking page) and try again.</Empty>
+        {seen && <div className="stack ali-seen">
+          <p className="muted small">What Parcels got{seen.info.page ? <> from <span className="mono">{seen.info.page}</span></> : ''}: {plural(seen.info.chars, 'character')} of text, {plural(seen.info.cards, 'order box', 'order boxes')}, {plural(seen.info.numbers, 'order-like number')}.
+            {seen.info.chars < 200 ? ' Almost nothing came through: the page may not have finished loading.' : seen.info.numbers === 0 ? ' The page shows no order numbers, so it is probably not the orders list, or AliExpress hides them in this view.' : ' Order numbers are there but could not be read: the page is laid out in a way Parcels does not know yet.'}</p>
+          <p className="muted small">To get this fixed, copy what Parcels got, remove your name and address, and send it with your report.</p>
+          <div className="row"><button type="button" className="btn sm" onClick={async () => toast(await copyText([seen.page.url, seen.page.text, ...seen.page.cards.map((c, i) => `--- order box ${i + 1} ---\n${c}`)].filter(Boolean).join('\n\n')) ? 'Copied' : 'Could not copy', 'ok')}><Icon name="copy" size={15} />Copy what Parcels got</button></div>
+        </div>}
+      </Card>}
 
       <Card title="One click on AliExpress" sub="Once: drag the button to your bookmarks bar. Then on AliExpress, open My orders and click it.">
         <div className="stack">

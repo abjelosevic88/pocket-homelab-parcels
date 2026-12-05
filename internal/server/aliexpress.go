@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -66,7 +67,14 @@ func (s *Server) handleAliRead(w http.ResponseWriter, r *http.Request) {
 	for _, o := range orders {
 		out = append(out, s.aliPlan(ctx, uid, o))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"orders": out})
+	// what arrived, so a page that gives nothing can be told apart: no text
+	// at all (the bookmarklet never ran on the orders page), text without
+	// order numbers, or order numbers Parcels could not read
+	seen := map[string]any{"chars": len(in.Text), "cards": len(in.Cards), "numbers": len(track.AliBareIDs(in.Text + "\n" + strings.Join(in.Cards, "\n"))), "page": ""}
+	if u, err := url.Parse(in.URL); err == nil && u.Host != "" {
+		seen["page"] = u.Host + u.Path
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"orders": out, "seen": seen})
 }
 
 // handleAliImport adds and updates the orders the person chose.

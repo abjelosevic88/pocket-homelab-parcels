@@ -177,3 +177,33 @@ func TestParseLooseDate(t *testing.T) {
 		}
 	}
 }
+
+// The live page glues its pieces together: "Copy" right after the order
+// number, the state right before the date. The bookmarklet's boxes can also
+// miss the orders altogether; then the page's text is read instead.
+func TestReadAliExpressGluedText(t *testing.T) {
+	text := "AliExpress\nOrders\nCompletedOrder date: Mar 3, 2025Order ID: 8190123456789012Copy\nOrder details\nSome Store\nWireless earbuds with charging case\nCA$12.34\nx1\nTotal:CA$12.34\n" +
+		"Awaiting deliveryOrder date: Mar 9, 2025Order ID: 3051234567890123Copy\nAnother Store\nLED strip lights 5m\nCA$7.80\n"
+	got := ReadAliExpress(text, "https://www.aliexpress.com/p/order/index.html", []string{"Recommended for you", "Sale"})
+	if len(got) != 2 {
+		t.Fatalf("want 2, got %+v", got)
+	}
+	if got[0].Order != "8190123456789012" || got[0].Status != StatusDelivered || got[0].OrderedOn != "2025-03-03" || got[0].Currency != "CAD" || *got[0].Price != 1234 {
+		t.Errorf("first: %+v", got[0])
+	}
+	if got[1].Order != "3051234567890123" || got[1].Status != StatusInTransit || got[1].OrderedOn != "2025-03-09" {
+		t.Errorf("second: %+v", got[1])
+	}
+}
+
+// A page in a language without a known "Order ID" label: cut at the numbers.
+func TestReadAliExpressNoLabel(t *testing.T) {
+	text := "Narudžbe\n12.03.2025\n8190123456789012 Kopiraj\nBežične slušalice\n€9.99\n15.03.2025\n8190123456789999 Kopiraj\nUSB kabel 2m\n€2.10\n"
+	got := ReadAliExpress(text, "", nil)
+	if len(got) != 2 || got[0].Order != "8190123456789012" || got[1].Order != "8190123456789999" {
+		t.Fatalf("got %+v", got)
+	}
+	if got[1].Title != "USB kabel 2m" {
+		t.Errorf("title: %+v", got[1])
+	}
+}

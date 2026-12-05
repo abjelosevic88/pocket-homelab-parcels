@@ -34,8 +34,23 @@ type AliOrder struct {
 // aliOrderLabel introduces an order number on AliExpress pages and emails.
 var aliOrderLabel = regexp.MustCompile(`(?i)(?:order\s*(?:id|no\.?|number|#)|bestell(?:nummer|-?nr\.?|ungs?-?(?:id|nr\.?|nummer))|n(?:°|º|o\.?|uméro)\s*(?:de\s+)?commande|commande\s*(?:n°|nº|no\.?|#)?|id\s+de\s+(?:la\s+)?commande|n(?:ú|u)mero\s+(?:de|do)\s+pedido|(?:id|n\.?º?)\s+(?:del\s+|do\s+)?pedido|pedido\s*(?:n\.?º|nº|#)?|numero\s+(?:d[ie]l?l?['’]?\s*)?ordine|id\s+ordine|ordine\s*(?:n\.?|#)?|bestelnummer|bestel-?id|numer\s+zamówienia|nr\.?\s+zamówienia|номер\s+заказа|заказ\s*№?|sipariş\s+(?:no|numarası)|broj\s+narudžb[ea]|broj\s+narudzb[ea]|主订单号|订单号)\s*[:：#№]?\s*(\d{12,20})`)
 
-// aliBareID is an AliExpress order number on its own: 15 to 19 digits.
-var aliBareID = regexp.MustCompile(`\b(\d{15,19})\b`)
+// digitRun is a run of digits. An AliExpress order number is a run of 15
+// to 19 of them; not \b, since on the page the number is often glued to the
+// button after it ("8190123456789012Copy").
+var digitRun = regexp.MustCompile(`\d+`)
+
+var onlyDigits = regexp.MustCompile(`^\d+$`)
+
+// AliBareIDs are the order-number-like numbers in s, each once.
+func AliBareIDs(s string) []string {
+	var out []string
+	for _, r := range digitRun.FindAllString(s, -1) {
+		if len(r) >= 15 && len(r) <= 19 {
+			out = append(out, r)
+		}
+	}
+	return uniqueStrings(out)
+}
 
 // aliURLID finds the order in an AliExpress link (orderId=…, tradeOrderId=…).
 var aliURLID = regexp.MustCompile(`(?i)(?:trade)?order_?ids?=(\d{12,20})|tradeid=(\d{12,20})`)
@@ -86,9 +101,21 @@ func ReadAliExpress(text, pageURL string, cards []string) []AliOrder {
 	if m := aliURLID.FindStringSubmatch(pageURL); m != nil {
 		urlOrder = firstNonEmpty(m[1], m[2])
 	}
-	if len(cards) == 0 {
-		cards = aliCards(text)
+	out := readAliCards(cards, urlOrder)
+	// the cards the bookmarklet cut out held no order: read the whole page
+	if len(out) == 0 && strings.TrimSpace(text) != "" {
+		out = readAliCards(aliCards(text), urlOrder)
 	}
+	// an order's own page that shows no order number: the link names it
+	if len(out) == 0 && urlOrder != "" {
+		o := readAliCard(text)
+		o.Order = urlOrder
+		out = append(out, o)
+	}
+	return out
+}
+
+func readAliCards(cards []string, urlOrder string) []AliOrder {
 	var out []AliOrder
 	seen := map[string]int{}
 	for _, c := range cards {
@@ -107,12 +134,6 @@ func ReadAliExpress(text, pageURL string, cards []string) []AliOrder {
 		seen[key] = len(out)
 		out = append(out, o)
 	}
-	// an order's own page that shows no order number: the link names it
-	if len(out) == 0 && urlOrder != "" {
-		o := readAliCard(text)
-		o.Order = urlOrder
-		out = append(out, o)
-	}
 	return out
 }
 
@@ -126,6 +147,15 @@ func aliCards(text string) []string {
 	for i, l := range lines {
 		if aliOrderLabel.MatchString(l) || i > 0 && aliOrderLabel.MatchString(lines[i-1]+" "+l) && !aliOrderLabel.MatchString(lines[i-1]) {
 			idAt[i] = true
+		}
+	}
+	// no "Order ID" anywhere (a language we don't know, or the label is an
+	// icon): cut at each line that holds one order-like number
+	if len(idAt) == 0 {
+		for i, l := range lines {
+			if len(AliBareIDs(l)) == 1 && len(l) < 120 {
+				idAt[i] = true
+			}
 		}
 	}
 	for i := range lines {
@@ -181,15 +211,12 @@ func readAliCard(card string) AliOrder {
 		o.Order = m[1]
 	} else if m := aliURLID.FindStringSubmatch(joined); m != nil {
 		o.Order = firstNonEmpty(m[1], m[2])
-	} else if ids := uniqueStrings(aliBareID.FindAllString(joined, -1)); len(ids) == 1 && (ids[0][0] == '8' || ids[0][0] == '3' || ids[0][0] == '1') {
+	} else if ids := AliBareIDs(joined); len(ids) == 1 {
 		o.Order = ids[0]
 	}
 	// the state: the first line that is one
 	for _, l := range lines {
-		if len(l) > 60 {
-			continue
-		}
-		if st := aliStateOf(l); st != nil {
+		if st := aliStateIn(l, len(l) > 60); st != nil {
 			o.State, o.Status, o.Closed = l, st.status, st.closed
 			break
 		}
@@ -212,7 +239,7 @@ func readAliCard(card string) AliOrder {
 	o.Title = aliTitle(lines, o)
 	// a tracking number on an order's page or its tracking page
 	for _, sh := range Extract(Email{Text: joined}) {
-		if sh.Number == o.Order || aliBareID.MatchString(sh.Number) && len(sh.Number) >= 15 && Detect(sh.Number) == "" {
+		if sh.Number == o.Order || onlyDigits.MatchString(sh.Number) && len(sh.Number) >= 15 && Detect(sh.Number) == "" {
 			continue
 		}
 		o.Number, o.Carrier = sh.Number, sh.Carrier
@@ -227,16 +254,28 @@ func readAliCard(card string) AliOrder {
 	return o
 }
 
-func aliStateOf(l string) *struct {
+type aliState = struct {
 	words  []string
 	status string
 	closed bool
-} {
-	low := strings.ToLower(strings.TrimSpace(strings.Trim(l, ":•·-")))
+}
+
+func aliStateOf(l string) *aliState { return aliStateIn(l, false) }
+
+// aliStateIn is the state a line starts with; gluedOnly takes it only when
+// the next label is glued on ("CompletedOrder date: …"), for long lines
+// that are otherwise a product's name.
+func aliStateIn(l string, gluedOnly bool) *aliState {
+	orig := strings.TrimSpace(strings.Trim(l, ":•·-"))
+	low := strings.ToLower(orig)
 	for i := range aliStates {
 		for _, w := range aliStates[i].words {
 			// the whole line, or the line starts with it ("Awaiting delivery · 3 items")
-			if low == w || strings.HasPrefix(low, w+" ") || strings.HasPrefix(low, w+",") || strings.HasPrefix(low, w+"·") {
+			if !gluedOnly && (low == w || strings.HasPrefix(low, w+" ") || strings.HasPrefix(low, w+",") || strings.HasPrefix(low, w+"·")) {
+				return &aliStates[i]
+			}
+			// glued to the next label on the page ("CompletedOrder date: …")
+			if len(low) == len(orig) && strings.HasPrefix(low, w) && len(orig) > len(w) && orig[len(w)] >= 'A' && orig[len(w)] <= 'Z' {
 				return &aliStates[i]
 			}
 		}
@@ -340,7 +379,7 @@ func aliTitle(lines []string, o AliOrder) string {
 		switch {
 		case len(s) < 6, aliNoise.MatchString(s), aliStateOf(s) != nil && len(s) < 60, aliOrderLabel.MatchString(s), aliDateLabel.MatchString(s),
 			aliTotalLabel.MatchString(s), aliStoreLabel.MatchString(s), s == o.Store, strings.HasPrefix(low, "http"), strings.Contains(low, "tracking"),
-			o.Number != "" && strings.Contains(strings.ToUpper(s), o.Number):
+			o.Number != "" && strings.Contains(strings.ToUpper(s), o.Number), o.Order != "" && strings.Contains(s, o.Order):
 			continue
 		}
 		// a line that is mostly a price or a number
@@ -434,10 +473,11 @@ var monthNames = map[string]int{
 }
 
 var (
-	isoDateRe   = regexp.MustCompile(`\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b`)
-	dmyDateRe   = regexp.MustCompile(`\b(\d{1,2})[./-](\d{1,2})[./-](20\d{2})\b`)
-	wordDateRe  = regexp.MustCompile(`(?i)\b(\d{1,2})\.?\s*(?:de\s+)?([\p{L}]{3,12})\.?,?\s*(?:de\s+)?(20\d{2})\b`)
-	wordDateRe2 = regexp.MustCompile(`(?i)\b([\p{L}]{3,12})\.?\s+(\d{1,2}),?\s+(20\d{2})\b`)
+	// a year may be glued to what follows it on the page ("Mar 3, 2025Order ID")
+	isoDateRe   = regexp.MustCompile(`\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?:[^\d]|$)`)
+	dmyDateRe   = regexp.MustCompile(`\b(\d{1,2})[./-](\d{1,2})[./-](20\d{2})(?:[^\d]|$)`)
+	wordDateRe  = regexp.MustCompile(`(?i)\b(\d{1,2})\.?\s*(?:de\s+)?([\p{L}]{3,12})\.?,?\s*(?:de\s+)?(20\d{2})(?:[^\d]|$)`)
+	wordDateRe2 = regexp.MustCompile(`(?i)\b([\p{L}]{3,12})\.?\s+(\d{1,2}),?\s+(20\d{2})(?:[^\d]|$)`)
 )
 
 // ParseLooseDate reads a day the way shops write it — "Nov 12, 2026",
