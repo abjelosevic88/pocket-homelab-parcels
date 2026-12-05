@@ -103,7 +103,7 @@ export default function AliExpressImport() {
   return (
     <div className="stack loose">
       <div className="page-header">
-        <div className="grow"><h1>Import AliExpress orders</h1><div className="sub">Bring in your orders from the AliExpress orders page: what is on its way, what has not shipped yet, and the tracking numbers once they are there. Read it again any time; only what is new changes.</div></div>
+        <div className="grow"><Link to="/import" className="page-back muted small"><Icon name="chevron-left" size={14} />Import</Link><h1>Import AliExpress orders</h1><div className="sub">Bring in your orders from the AliExpress orders page: what is on its way, what has not shipped yet, and the tracking numbers once they are there. Read it again any time; only what is new changes.</div></div>
       </div>
 
       {done && <div className="callout ok"><Icon name="check-circle" size={15} /><div>

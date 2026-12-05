@@ -412,3 +412,8 @@ label.list-row.is-quiet { cursor: default; }
 .bookmarklet { cursor: grab; }
 .find-meta .badge { margin-right: 2px; vertical-align: 1px; }
 .ali-seen { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.import-tiles { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.import-tile { text-decoration: none; }
+.import-tile:hover { text-decoration: none; }
+.page-back { display: inline-flex; align-items: center; gap: 2px; margin-bottom: 4px; text-decoration: none; }
+.page-back:hover { color: var(--text); text-decoration: none; }

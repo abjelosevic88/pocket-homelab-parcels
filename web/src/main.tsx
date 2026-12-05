@@ -14,6 +14,7 @@ import Overview from './pages/Overview'
 import Parcels from './pages/Parcels'
 import ParcelPage from './pages/Parcel'
 import Email from './pages/Email'
+import Import from './pages/Import'
 import AliExpressImport from './pages/AliExpress'
 import Returns from './pages/Returns'
 import Stats from './pages/Stats'
@@ -39,6 +40,7 @@ function App() {
         <Route path="/parcels" element={<Parcels />} />
         <Route path="/parcels/:id" element={<ParcelPage />} />
         <Route path="/email" element={<Email />} />
+        <Route path="/import" element={<Import />} />
         <Route path="/import/aliexpress" element={<AliExpressImport />} />
         <Route path="/returns" element={<Returns />} />
         <Route path="/stats" element={<Stats />} />

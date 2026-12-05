@@ -14,7 +14,7 @@ export function Sidebar({ onAdd, onNavigate }: { onAdd: () => void; onNavigate: 
     { to: '/', label: 'Overview', icon: 'home', end: true, count: o?.counts.needs_you, warn: true },
     { to: '/parcels', label: 'Parcels', icon: 'package', count: o?.counts.active },
     { to: '/email', label: 'Found in email', icon: 'mail', count: o?.finds, warn: true },
-    { to: '/import/aliexpress', label: 'AliExpress orders', icon: 'download' },
+    { to: '/import', label: 'Import', icon: 'download' },
     { to: '/returns', label: 'Send back', icon: 'undo', count: o?.counts.returns },
     { to: '/stats', label: 'Stats', icon: 'chart' },
   ]
