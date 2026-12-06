@@ -465,7 +465,7 @@ func TestAliExpressSharedPackageLater(t *testing.T) {
 	}
 	a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(read)})
 	p, _ := a.st.ParcelByNumber(ctx, uid, "CAINIAO123456789012")
-	if p == nil || p.Title != "Screwdriver + Bits set" || p.Notes != "" {
+	if p == nil || p.Title != "Screwdriver + Bits set" || p.Notes != "" || p.StatusText == aliNoNumber {
 		t.Errorf("parcel = %+v", p)
 	}
 	if items, _ := a.st.ListItems(ctx, uid, p.ID); len(items) != 2 || items[0].Order != "3074444444441097" || items[1].Order != "3074444444442097" {

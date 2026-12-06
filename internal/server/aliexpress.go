@@ -473,6 +473,10 @@ func cleanAli(o track.AliOrder) (track.AliOrder, bool) {
 	return o, true
 }
 
+// aliNoNumber is what a parcel says while AliExpress has no tracking
+// number for its order.
+const aliNoNumber = "AliExpress has no tracking number for it yet"
+
 // aliPlanner works out what importing a set of orders would do: which
 // parcel each one already is, and what the carrier says about the new ones.
 type aliPlanner struct {
@@ -666,6 +670,10 @@ func (s *Server) aliChanges(ctx context.Context, uid int64, p *store.Parcel, o t
 		if other, err := s.store.ParcelByNumber(ctx, uid, o.Number); err != nil || other.ID == p.ID {
 			p.TrackingNumber, p.Carrier = o.Number, "cainiao"
 			p.ProviderRef, p.CheckError, p.NextCheckAt = "", "", ""
+			if p.Status == track.StatusPending && p.StatusText == aliNoNumber {
+				// the placeholder is no longer true; the carrier's news follows
+				p.StatusText = "Has a tracking number, waiting for the carrier's first news"
+			}
 			out = append(out, "tracking number "+o.Number)
 		}
 	}
@@ -848,7 +856,7 @@ func (s *Server) aliAdd(ctx context.Context, uid int64, st store.Settings, o tra
 		p.Status, p.StatusText, p.StatusAt = track.StatusDelivered, aliDoneText[o.State], firstNonEmpty(at, now)
 		p.DeliveredAt = p.StatusAt
 	case o.Number == "":
-		p.StatusText, p.StatusAt = "AliExpress has no tracking number for it yet", now
+		p.StatusText, p.StatusAt = aliNoNumber, now
 	}
 	created, err := s.createParcel(ctx, uid, &p, st)
 	if errors.Is(err, store.ErrConflict) && p.TrackingNumber != "" {
