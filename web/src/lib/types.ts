@@ -29,6 +29,8 @@ export type ReturnState = '' | 'keeping' | 'returning' | 'returned'
 export interface ParcelEvent { id: number; parcel_id: number; at: string; status: Status; description: string; location: string; source: string; created_at: string }
 export interface Attachment { id: number; parcel_id: number; kind: 'document' | 'url'; ref: number | null; url: string; title: string; created_at: string }
 
+// one thing a parcel holds, as the shop listed it
+export interface ParcelItem { id: number; parcel_id: number; order_number: string; store: string; title: string; variant: string; quantity: number; price: number | null; currency: string; image_url: string; url: string }
 export interface Parcel {
   id: number; title: string; tracking_number: string; carrier: string; direction: 'in' | 'out'; shop: string; order_number: string; ordered_on: string
   price: number | null; extra_cost: number | null; currency: string
@@ -40,7 +42,7 @@ export interface Parcel {
   wish_id: number | null; wish_title: string; money_tx_id: number | null; money_tx_label: string; extra_tx_id: number | null; inventory_item_id: number | null
   contact_id: number | null; contact_name: string; task_id: number | null; return_task_id: number | null
   created_at: string; updated_at: string
-  days?: number; event_count?: number; events?: ParcelEvent[]; attachments?: Attachment[]
+  days?: number; event_count?: number; events?: ParcelEvent[]; attachments?: Attachment[]; items?: ParcelItem[]
   // view
   carrier_name: string; status_label: string; tracking_url: string; url: string; stale: boolean; arrives_in: number | null
   mail_url?: string; wish_url?: string; money_url?: string; extra_url?: string; item_url?: string; task_url?: string; return_task_url?: string; contact_url?: string

@@ -52,6 +52,22 @@ type AliOrder struct {
 	// Parts: the orders the package holds, when AliExpress sent several
 	// orders together under one tracking number (empty for one order)
 	Parts []AliPart `json:"parts"`
+	// Items: what the package holds, as the orders list them
+	Items []AliItem `json:"items"`
+}
+
+// AliItem is one line of an order: one thing, in one variant.
+type AliItem struct {
+	Order    string `json:"order_number"`
+	Store    string `json:"store"`
+	Title    string `json:"title"`
+	Variant  string `json:"variant"`
+	Quantity int    `json:"quantity"`
+	Price    *int64 `json:"price"` // one piece
+	Currency string `json:"currency"`
+	Image    string `json:"image_url"`
+	URL      string `json:"url"`
+	Product  string `json:"product_id"` // AliExpress's id of the product, to tell which package holds it
 }
 
 // AliPart is one order in a package that holds several.
@@ -134,6 +150,15 @@ func JoinAli(a, b AliOrder) AliOrder {
 		}
 	}
 	a.Checked = a.Checked && b.Checked
+	have := map[string]bool{}
+	for _, it := range a.Items {
+		have[it.Order] = true
+	}
+	for _, it := range b.Items {
+		if !have[it.Order] {
+			a.Items = append(a.Items, it)
+		}
+	}
 	return a
 }
 
@@ -468,6 +493,9 @@ func MergeAli(a, b AliOrder) AliOrder {
 	a.Checked = a.Checked || b.Checked
 	if a.State == "" {
 		a.State = b.State
+	}
+	if len(a.Items) == 0 {
+		a.Items = b.Items
 	}
 	return a
 }

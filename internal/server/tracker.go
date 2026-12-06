@@ -40,6 +40,11 @@ func (s *Server) providerFor(st store.Settings, p store.Parcel) string {
 		return ""
 	}
 	if strings.TrimSpace(st.Track17Key) != "" {
+		// 17TRACK cannot tell whose some of AliExpress's own numbers are;
+		// Cainiao, which carries them, can
+		if st.TrackCainiao && p.Carrier == "cainiao" && strings.Contains(strings.ToLower(p.CheckError), "cannot be detected") {
+			return "cainiao"
+		}
 		return "17track"
 	}
 	if st.TrackCainiao && track.CainiaoCovers(p.Carrier, p.TrackingNumber) {
@@ -130,7 +135,7 @@ func (s *Server) checkParcel(ctx context.Context, uid int64, p *store.Parcel) (b
 	case "17track":
 		c := s.new17(st.Track17Key)
 		if p.Provider != "17track" || ref == "" {
-			ref, err = c.Register(ctx, p.TrackingNumber, "")
+			ref, err = c.Register(ctx, p.TrackingNumber, carrier17(p))
 			if err != nil {
 				wait := time.Hour
 				var qe *track.QuotaError
@@ -262,7 +267,11 @@ func (s *Server) takeLatest(p *store.Parcel, e track.Event) bool {
 	}
 	at := track.ParseTime(e.At)
 	cur := track.ParseTime(p.StatusAt)
-	if !cur.IsZero() && !at.IsZero() && at.Before(cur) {
+	// a parcel still waiting for news has no step to be newer than: its
+	// "when" is when Parcels wrote "no tracking number yet", and the first
+	// real steps are older than that
+	waiting := p.Status == track.StatusPending && e.Status != track.StatusPending
+	if !waiting && !cur.IsZero() && !at.IsZero() && at.Before(cur) {
 		return false
 	}
 	if p.Status == e.Status && p.StatusText == e.Description && p.StatusAt == e.At && p.Location == e.Location {
@@ -616,4 +625,18 @@ func (s *Server) markWishBought(ctx context.Context, uid, id int64) error {
 		in.Inventory = &no
 	}
 	return conn.client.MarkWishBought(ctx, *p.WishID, in)
+}
+
+// carrier17 is the 17TRACK carrier to register a number with, "" to let it
+// tell by itself. AliExpress's own numbers (Cainiao's, not a post's) are
+// Cainiao's: 17TRACK does not recognise all of them by their shape.
+func carrier17(p *store.Parcel) string {
+	if p.Carrier != "cainiao" {
+		return ""
+	}
+	switch track.Detect(p.TrackingNumber) {
+	case "cainiao", "":
+		return "190271" // 17TRACK's number for Cainiao
+	}
+	return ""
 }

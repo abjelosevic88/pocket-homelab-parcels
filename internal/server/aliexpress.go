@@ -54,6 +54,16 @@ type aliOrderIn struct {
 	// the codes in the page's data for the order (status, buttons): AliExpress's
 	// own words for its state, the same in every language
 	Codes []string `json:"codes"`
+	// what the order holds, line by line
+	Lines []struct {
+		Title    string `json:"title"`
+		Variant  string `json:"variant"`
+		Quantity int    `json:"quantity"`
+		Price    string `json:"price"` // one piece, as written
+		Image    string `json:"image"`
+		URL      string `json:"url"`
+		Product  string `json:"product_id"`
+	} `json:"lines"`
 }
 
 // aliTrackIn is what AliExpress answered about one order's packages.
@@ -64,6 +74,7 @@ type aliTrackIn struct {
 		Number  string   `json:"number"`
 		Service string   `json:"service"`
 		Codes   []string `json:"codes"` // the codes of its latest step
+		Items   []string `json:"items"` // the products in it (AliExpress's ids)
 		Events  []struct {
 			MS    int64  `json:"ms"`
 			Text  string `json:"text"`
@@ -138,6 +149,22 @@ func aliOrders(in aliPage) []track.AliOrder {
 			d.Codes = d.Codes[:60]
 		}
 		o.State = track.AliOrderState(d.Codes)
+		for _, l := range d.Lines {
+			title := strings.TrimSpace(firstN(l.Title, 400))
+			if title == "" || len(o.Items) >= 50 {
+				continue
+			}
+			it := track.AliItem{Order: o.Order, Store: o.Store, Title: track.Clip(title, 300), Variant: strings.TrimSpace(track.Clip(l.Variant, 200)),
+				Quantity: l.Quantity, Image: safeLink(l.Image), URL: safeLink(l.URL), Product: strings.TrimSpace(firstN(l.Product, 40))}
+			if it.Quantity < 1 || it.Quantity > 10000 {
+				it.Quantity = 1
+			}
+			it.Price, it.Currency = track.Amount(firstN(l.Price, 100))
+			if c := cleanCurrency(d.Currency); c != "" && it.Price != nil {
+				it.Currency = c
+			}
+			o.Items = append(o.Items, it)
+		}
 		if d.Card != "" {
 			// only the page's text was to be had: read what it shows
 			if c := track.AliOrdersFromText("", "", []string{firstN(d.Card, 20000)}); len(c) == 1 && (c[0].Order == "" || c[0].Order == o.Order) {
@@ -193,6 +220,22 @@ func aliOrders(in aliPage) []track.AliOrder {
 				one.State = "delivered"
 			}
 			one.Events = nil
+			// the order's lines this package holds, when AliExpress says which
+			if len(p.Items) > 0 && len(o.Items) > 0 {
+				in := map[string]bool{}
+				for _, id := range p.Items {
+					in[strings.TrimSpace(id)] = true
+				}
+				var held []track.AliItem
+				for _, it := range o.Items {
+					if in[it.Product] {
+						held = append(held, it)
+					}
+				}
+				if len(held) > 0 {
+					one.Items = held
+				}
+			}
 			for _, e := range p.Events {
 				t := msTime(e.MS)
 				text := strings.TrimSpace(firstN(e.Text, 300))
@@ -410,6 +453,23 @@ func cleanAli(o track.AliOrder) (track.AliOrder, bool) {
 	if len(parts) > 1 {
 		o.Parts = parts
 	}
+	var items []track.AliItem
+	for _, it := range o.Items {
+		it.Order, it.Title = strings.TrimSpace(it.Order), strings.TrimSpace(track.Clip(it.Title, 300))
+		if it.Title == "" || it.Order != "" && !aliOrderNumber.MatchString(it.Order) || len(items) >= 100 {
+			continue
+		}
+		it.Store, it.Variant, it.Currency = strings.TrimSpace(track.Clip(it.Store, 120)), strings.TrimSpace(track.Clip(it.Variant, 200)), cleanCurrency(it.Currency)
+		it.Image, it.URL = safeLink(it.Image), safeLink(it.URL)
+		if it.Quantity < 1 || it.Quantity > 10000 {
+			it.Quantity = 1
+		}
+		if it.Price != nil && *it.Price < 0 {
+			it.Price = nil
+		}
+		items = append(items, it)
+	}
+	o.Items = items
 	return o, true
 }
 
@@ -632,20 +692,36 @@ func (s *Server) aliChanges(ctx context.Context, uid int64, p *store.Parcel, o t
 	if s.aliNews(ctx, uid, p, o) {
 		out = append(out, "new steps")
 	}
+	// what the parcel holds, item by item, per order
+	held := map[string]bool{}
+	items, _ := s.store.ListItems(ctx, uid, p.ID)
+	for _, it := range items {
+		held[it.Order] = true
+	}
+	newItems := false
+	for _, it := range o.Items {
+		newItems = newItems || !held[it.Order]
+	}
+	if newItems && aliOwnNotes(p.Notes) {
+		// the contents written into the notes before they had a place of their own
+		p.Notes = aliNotes(o)
+	}
 	// orders sent in the same package that the parcel does not name yet
+	missing := []string{}
 	if parts := o.Parts; len(parts) > 1 {
-		var missing []string
 		for _, q := range parts {
-			if q.Order != p.OrderNumber && !strings.Contains(p.Notes, q.Order) {
+			if q.Order != p.OrderNumber && !held[q.Order] && !strings.Contains(p.Notes, q.Order) {
 				missing = append(missing, q.Order)
 			}
 		}
 		if len(missing) > 0 {
-			block := aliNotes(o)
-			if aliOwnNotes(p.Notes) {
-				p.Notes = block
-			} else {
-				p.Notes = strings.TrimSpace(p.Notes) + "\n\n" + block
+			if len(o.Items) == 0 {
+				block := aliNotes(o)
+				if aliOwnNotes(p.Notes) {
+					p.Notes = block
+				} else {
+					p.Notes = strings.TrimSpace(p.Notes) + "\n\n" + block
+				}
 			}
 			// a name Parcels gave becomes the name of everything in it
 			for _, q := range parts {
@@ -659,6 +735,9 @@ func (s *Server) aliChanges(ctx context.Context, uid int64, p *store.Parcel, o t
 			}
 			out = append(out, fmt.Sprintf("%s sent in the same package (%s)", map[bool]string{true: "the order", false: "the orders"}[len(missing) == 1], strings.Join(missing, ", ")))
 		}
+	}
+	if newItems && len(missing) == 0 {
+		out = append(out, "what is in it")
 	}
 	// AliExpress says the order is done: the parcel arrived. Its own codes
 	// say so, not words; nobody is told it "was delivered" months late.
@@ -800,6 +879,9 @@ func (s *Server) aliAdd(ctx context.Context, uid int64, st store.Settings, o tra
 		}
 	}
 	s.aliFold(ctx, uid, created, o)
+	if err := s.store.SetOrderItems(ctx, uid, created.ID, aliItems(o)); err != nil {
+		s.log.Debug("aliexpress: items", "parcel", created.ID, "err", err)
+	}
 	switch {
 	case final, done && said != nil && said.Found:
 		_, _ = s.addEvents(ctx, uid, created, "cainiao", said.Events)
@@ -823,6 +905,9 @@ func (s *Server) aliUpdate(ctx context.Context, uid int64, st store.Settings, p 
 	}
 	s.aliSteps(ctx, uid, p, o)
 	s.aliFold(ctx, uid, p, o)
+	if err := s.store.SetOrderItems(ctx, uid, p.ID, aliItems(o)); err != nil {
+		s.log.Debug("aliexpress: items", "parcel", p.ID, "err", err)
+	}
 	if p.TrackingNumber != before.TrackingNumber && p.Provider != "" {
 		s.checkSoon(uid, p.ID)
 	}
@@ -856,7 +941,9 @@ func aliLatest(o track.AliOrder) string {
 // came from, and what is in it when it holds several orders.
 func aliNotes(o track.AliOrder) string {
 	var notes []string
-	if len(o.Parts) > 1 {
+	if len(o.Items) > 0 {
+		// what is in it shows as the parcel's contents
+	} else if len(o.Parts) > 1 {
 		notes = append(notes, fmt.Sprintf("In this package: %d AliExpress orders, sent together", len(o.Parts)))
 		for _, p := range o.Parts {
 			line := "• " + firstNonEmpty(track.Clip(p.Title, 160), "Order") + " — order " + p.Order
@@ -908,4 +995,27 @@ func (s *Server) aliFold(ctx context.Context, uid int64, keep *store.Parcel, o t
 			}
 		}
 	}
+}
+
+// safeLink is a web address to show or link to: https only (AliExpress
+// writes them as "//host/…"), nothing else.
+func safeLink(s string) string {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "//") {
+		s = "https:" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" || len(s) > 1000 {
+		return ""
+	}
+	return u.String()
+}
+
+// aliItems are an order's items as the parcel keeps them.
+func aliItems(o track.AliOrder) []store.Item {
+	out := make([]store.Item, 0, len(o.Items))
+	for _, it := range o.Items {
+		out = append(out, store.Item{Order: it.Order, Store: it.Store, Title: it.Title, Variant: it.Variant, Quantity: it.Quantity, Price: it.Price, Currency: it.Currency, Image: it.Image, URL: it.URL})
+	}
+	return out
 }

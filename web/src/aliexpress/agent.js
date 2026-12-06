@@ -171,7 +171,14 @@ function fromData(d, src) {
     var seenWith = diagStatuses[num] || (diagStatuses[num] = [])
     buttons.forEach(function (b) { if (seenWith.indexOf(b) < 0) seenWith.push(b) })
   }
+  // what the order holds, line by line: name, variant, quantity, price of
+  // one, picture and link, as the order card has them
+  var held = lines.slice(0, 50).map(function (l) {
+    var variant = Array.isArray(l.skuAttrs) ? l.skuAttrs.map(function (a) { return isObj(a) ? plain(a.text || a.name) : '' }).filter(Boolean).join(', ') : ''
+    return { title: plain(l.itemTitle), variant: variant, quantity: Number(l.quantity) || 1, price: plain(l.itemPriceText), image: str(l.itemImgUrl), url: str(l.itemDetailUrl), product_id: str(l.productId) }
+  }).filter(function (l) { return l.title })
   return {
+    lines: held,
     order_number: str(d.orderId), title: plain(lines[0] && lines[0].itemTitle), items: lines.length, store: plain(d.storeName),
     total: plain(d.totalPriceText), currency: str(d.currencyCode), date: plain(d.orderDateText), day: dayOf(d.orderDateText), ordered_ms: momentIn(d), buttons: buttons, codes: codes.slice(0, 60), src: src,
   }
@@ -387,7 +394,9 @@ function packagesOfTracking(r) {
       if (typeof cur === 'string' && CODE.test(cur) && codes.indexOf(cur) < 0) codes.push(cur)
     }
     codes.forEach(function (c) { var at = diagCodes['package step'] || (diagCodes['package step'] = []); if (at.indexOf(c) < 0 && at.length < 30) at.push(c) })
-    out.push({ number: str(l.mailNo), service: service && partner && service !== partner ? service + ' (' + partner + ')' : service || partner, codes: codes.slice(0, 30), events: steps(l.detailList) })
+    // the products in this package (an order can come in several)
+    var products = Array.isArray(l.packageItemList) ? l.packageItemList.map(function (x) { return isObj(x) ? str(x.itemId || x.productId) : '' }).filter(Boolean).slice(0, 50) : []
+    out.push({ number: str(l.mailNo), service: service && partner && service !== partner ? service + ' (' + partner + ')' : service || partner, codes: codes.slice(0, 30), items: products, events: steps(l.detailList) })
   })
   if (!out.length) fieldsNamed(r && r.data, NUMBER_FIELDS, [], 0).forEach(function (n) { out.push({ number: n, service: '', events: [] }) })
   return out

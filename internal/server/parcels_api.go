@@ -85,6 +85,7 @@ func (s *Server) detail(ctx context.Context, uid int64, p *store.Parcel) parcelV
 	st, _ := s.store.GetSettings(ctx, uid)
 	p.Events, _ = s.store.ListEvents(ctx, uid, p.ID)
 	p.Attachments, _ = s.store.ListAttachments(ctx, uid, p.ID)
+	p.Items, _ = s.store.ListItems(ctx, uid, p.ID)
 	v := s.view(*p, st, time.Now())
 	link := func(a pocketApp, id *int64, path string) string {
 		if id == nil {

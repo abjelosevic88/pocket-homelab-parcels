@@ -6,7 +6,7 @@ import { useApp } from '../lib/app-context'
 import { announceChange, useOnChange } from '../lib/data'
 import { ago, fmtDate, fmtDateTime, fmtISOTime } from '../lib/format'
 import { STATUS, arrivesText, deliveredText, isActive, localDay, money, returnText, sourceName, spacedNumber, followText } from '../lib/parcels'
-import type { AppSlug, Attachment, ContactItem, DocumentItem, MoneyTx, Parcel, ParcelEvent, ReturnState, Wish } from '../lib/types'
+import type { AppSlug, Attachment, ContactItem, DocumentItem, MoneyTx, Parcel, ParcelEvent, ParcelItem, ReturnState, Wish } from '../lib/types'
 import { Card, Confirm, CoreHint, Field, Loading, MenuButton, Segmented, copyText, errMsg, useAsync, useToast } from '../components/ui'
 import { Icon } from '../components/icons'
 import { Stepper } from '../components/Rows'
@@ -95,6 +95,7 @@ export default function ParcelPage() {
           <Timeline p={p} onChanged={reload} />
         </Card>
         <div className="stack">
+          {p.items && p.items.length > 0 && <Contents items={p.items} shop={p.shop} />}
           <Facts p={p} />
           {(p.return_by || (p.direction === 'in' && p.status === 'delivered')) && <ReturnCard p={p} onSaved={setData} onEdit={() => setEdit(true)} />}
           <LinkedApps p={p} onSaved={setData} />
@@ -107,6 +108,53 @@ export default function ParcelPage() {
       {del && <Confirm title={`Delete “${p.title}”?`} confirmLabel="Delete" message="Its journey and papers go too. Things it made in other apps (a task, an item on your shelves, a transaction) stay there." onCancel={() => setDel(false)}
         onConfirm={async () => { setDel(false); try { await api.del(`${V1}/parcels/${p.id}`); announceChange(); toast('Deleted'); navigate('/parcels') } catch (e) { toast(errMsg(e), 'err') } }} />}
     </div>
+  )
+}
+
+// a shop's picture of an item; a box when there is none or it does not load
+function ItemPicture({ src }: { src: string }) {
+  const [broken, setBroken] = useState(false)
+  if (!src || broken) return <span className="contents-img contents-noimg"><Icon name="package" size={18} /></span>
+  return <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" className="contents-img" onError={() => setBroken(true)} />
+}
+
+// What the parcel holds, item by item, under the order each came in (a
+// package AliExpress sent for several orders holds several).
+function Contents({ items, shop }: { items: ParcelItem[]; shop: string }) {
+  const orders: { order: string; store: string; items: ParcelItem[] }[] = []
+  for (const it of items) {
+    let g = orders.find(o => o.order === it.order_number)
+    if (!g) { g = { order: it.order_number, store: it.store, items: [] }; orders.push(g) }
+    g.items.push(it)
+  }
+  const count = items.reduce((n, it) => n + Math.max(1, it.quantity), 0)
+  const orderURL = (n: string) => shop === 'AliExpress' && /^\d{12,20}$/.test(n) ? `https://www.aliexpress.com/p/order/detail.html?orderId=${n}` : ''
+  return (
+    <Card flush title="In this parcel" sub={orders.length > 1 ? `${count} things from ${orders.length} orders, sent together` : `${count} ${count === 1 ? 'thing' : 'things'}`}>
+      {orders.map(g => (
+        <div key={g.order || 'x'} className="contents-order">
+          {(g.order || g.store) && <div className="contents-head muted small">
+            {g.store && <span className="contents-store">{g.store}</span>}
+            {g.order && (orderURL(g.order) ? <a href={orderURL(g.order)} target="_blank" rel="noreferrer noopener" className="mono">Order {g.order}</a> : <span className="mono">Order {g.order}</span>)}
+          </div>}
+          <ul className="contents-list">
+            {g.items.map(it => (
+              <li key={it.id} className="contents-item">
+                <ItemPicture src={it.image_url} />
+                <div className="grow contents-main">
+                  {it.url ? <a href={it.url} target="_blank" rel="noreferrer noopener" className="contents-title">{it.title}</a> : <span className="contents-title">{it.title}</span>}
+                  {it.variant && <span className="muted small">{it.variant}</span>}
+                </div>
+                <div className="contents-price small">
+                  {it.price != null && <span>{money(it.price, it.currency || 'USD')}</span>}
+                  {it.quantity > 1 || it.price != null ? <span className="muted"> ×{it.quantity}</span> : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </Card>
   )
 }
 
@@ -132,7 +180,7 @@ function Timeline({ p, onChanged }: { p: Parcel; onChanged: () => void }) {
                   {!dayOnly(e) && <span>{fmtISOTime(e.at)}</span>}
                   {e.location && <span>{!dayOnly(e) && '· '}{e.location}</span>}
                   <span className={`src-chip src-${e.source}`}>{sourceName(e.source)}</span>
-                  {e.status !== 'in_transit' && <span>· {STATUS[e.status]?.label}</span>}
+                  {e.status !== 'in_transit' && !dayOnly(e) && <span>· {STATUS[e.status]?.label}</span>}
                 </div>
               </div>
               {e.source === 'manual' && <button type="button" className="btn ghost icon-only sm" aria-label="Remove this step" title="Remove this step"

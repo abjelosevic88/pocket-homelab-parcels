@@ -81,6 +81,7 @@ type Parcel struct {
 	EventCount  int          `json:"event_count,omitempty"` // steps in the timeline
 	Events      []Event      `json:"events,omitempty"`
 	Attachments []Attachment `json:"attachments,omitempty"`
+	Items       []Item       `json:"items,omitempty"`
 }
 
 // Active reports whether the parcel is still on its way.
@@ -251,3 +252,18 @@ func SplitTags(s string) []string {
 
 // JoinTags is the stored form of tags.
 func JoinTags(s string) string { return strings.Join(SplitTags(s), ", ") }
+
+// Item is one thing a parcel holds, as the shop listed it.
+type Item struct {
+	ID       int64  `json:"id"`
+	ParcelID int64  `json:"parcel_id"`
+	Order    string `json:"order_number"`
+	Store    string `json:"store"`
+	Title    string `json:"title"`
+	Variant  string `json:"variant"`
+	Quantity int    `json:"quantity"`
+	Price    *int64 `json:"price"` // one piece, in minor units
+	Currency string `json:"currency"`
+	Image    string `json:"image_url"`
+	URL      string `json:"url"`
+}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -466,5 +467,61 @@ func TestAliExpressSharedPackageLater(t *testing.T) {
 	}
 	if w, _ := a.st.ParcelByOrder(ctx, uid, "3074444444442097", true); w == nil || !w.Archived {
 		t.Errorf("waiting parcel = %+v", w)
+	}
+}
+
+// An order added before it had a tracking number: when the number and
+// AliExpress's steps come, the parcel shows them, not "no tracking number
+// yet" (that placeholder is newer than every real step). What it holds is
+// a list of items, not words in its notes.
+func TestAliExpressNumberAndItemsLater(t *testing.T) {
+	a := newApp(t, nil)
+	ctx := context.Background()
+	uid := a.ids["Alice"]
+	a.s.cainiao = &fakeCainiao{res: map[string]*track.Result{}}
+	ms := func(ago int) int64 { return time.Now().AddDate(0, 0, -ago).UnixMilli() }
+	order := map[string]any{"order_number": "3075555555551097", "title": "HDMI-CEC board", "store": "Smlight Store", "total": "16,63 $CA", "currency": "CAD", "ordered_ms": ms(4),
+		"codes": []string{"TRACKING", "CONFIRM_GOODS"},
+		"lines": []map[string]any{
+			{"title": "SLWF-08 HDMI-CEC controller", "variant": "Board only", "quantity": 1, "price": "12,40 $CA", "image": "//ae01.alicdn.com/kf/S1.jpg", "url": "//www.aliexpress.com/item/1005001.html", "product_id": "1005001"},
+			{"title": "USB cable", "quantity": 2, "price": "2,11 $CA", "image": "javascript:alert(1)", "url": "http://evil.example/x", "product_id": "1005002"},
+		}}
+	first := map[string]any{"orders": []map[string]any{order}, "tracking": []map[string]any{{"order_number": "3075555555551097", "packages": []any{}}}}
+	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", first))}); num(res, "added") != 1 {
+		t.Fatalf("first = %v", res)
+	}
+	p, _ := a.st.ParcelByOrder(ctx, uid, "3075555555551097", false)
+	items, _ := a.st.ListItems(ctx, uid, p.ID)
+	if len(items) != 2 || items[0].Title != "SLWF-08 HDMI-CEC controller" || items[0].Variant != "Board only" || items[0].Image != "https://ae01.alicdn.com/kf/S1.jpg" ||
+		items[0].URL != "https://www.aliexpress.com/item/1005001.html" || items[0].Price == nil || *items[0].Price != 1240 || items[0].Currency != "CAD" || items[0].Store != "Smlight Store" ||
+		items[1].Quantity != 2 || items[1].Image != "" || items[1].URL != "" {
+		t.Fatalf("items = %+v", items)
+	}
+	if strings.Contains(p.Notes, "SLWF") || strings.Contains(p.Notes, "store") {
+		t.Errorf("notes = %q", p.Notes)
+	}
+	// the number and the steps arrive
+	second := map[string]any{"orders": []map[string]any{order}, "tracking": []map[string]any{{"order_number": "3075555555551097", "packages": []map[string]any{{
+		"number": "CAINIAO123456789012", "service": "Expédition standard AliExpress",
+		"events": []map[string]any{{"ms": ms(1), "text": "Arrivé à l'aéroport d'origine", "place": "Shenzhen"}, {"ms": ms(2), "text": "A quitté le centre de tri"}}}}}}}
+	read := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", second)
+	m := aliRows(t, read)["3075555555551097"]
+	if m["action"] != "update" || m["tick"] != true {
+		t.Fatalf("second = %v", m)
+	}
+	a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(read)})
+	p, _ = a.st.GetParcel(ctx, uid, p.ID)
+	if p.TrackingNumber != "CAINIAO123456789012" || p.Status != track.StatusInTransit || p.StatusText != "Arrivé à l'aéroport d'origine" || p.Location != "Shenzhen" {
+		t.Errorf("after the number = %+v", p)
+	}
+	if items, _ := a.st.ListItems(ctx, uid, p.ID); len(items) != 2 {
+		t.Errorf("items doubled or lost: %+v", items)
+	}
+	if m := aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", second))["3075555555551097"]; m["action"] != "same" {
+		t.Errorf("third = %v", m)
+	}
+	// and the detail page gets them
+	if d := a.ok(a.alice, "GET", fmt.Sprintf("/api/v1/parcels/%d", p.ID), nil); len(d["items"].([]any)) != 2 {
+		t.Errorf("detail items = %v", d["items"])
 	}
 }

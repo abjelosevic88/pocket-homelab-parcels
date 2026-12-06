@@ -694,3 +694,68 @@ func (s *Store) DeleteAttachment(ctx context.Context, uid, id int64) error {
 	}
 	return nil
 }
+
+// ListItems lists what a parcel holds (every parcel's when parcelID is 0),
+// in the order the shop listed it.
+func (s *Store) ListItems(ctx context.Context, uid, parcelID int64) ([]Item, error) {
+	q := `SELECT id, parcel_id, order_number, store, title, variant, quantity, price, currency, image_url, url FROM parcel_items WHERE user_id = ?`
+	args := []any{uid}
+	if parcelID > 0 {
+		q += ` AND parcel_id = ?`
+		args = append(args, parcelID)
+	}
+	rows, err := s.DB.QueryContext(ctx, q+` ORDER BY parcel_id, position, id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Item{}
+	for rows.Next() {
+		var it Item
+		var price sql.NullInt64
+		if err := rows.Scan(&it.ID, &it.ParcelID, &it.Order, &it.Store, &it.Title, &it.Variant, &it.Quantity, &price, &it.Currency, &it.Image, &it.URL); err != nil {
+			return nil, err
+		}
+		if price.Valid {
+			v := price.Int64
+			it.Price = &v
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// SetOrderItems puts items in a parcel: the items of each order named
+// replace what the parcel held from that order; other orders' stay.
+func (s *Store) SetOrderItems(ctx context.Context, uid, parcelID int64, items []Item) error {
+	if len(items) == 0 {
+		return nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	done := map[string]bool{}
+	var pos int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM parcel_items WHERE user_id = ? AND parcel_id = ?`, uid, parcelID).Scan(&pos); err != nil {
+		return err
+	}
+	for _, it := range items {
+		if !done[it.Order] {
+			done[it.Order] = true
+			if _, err := tx.ExecContext(ctx, `DELETE FROM parcel_items WHERE user_id = ? AND parcel_id = ? AND order_number = ?`, uid, parcelID, it.Order); err != nil {
+				return err
+			}
+		}
+		if it.Quantity < 1 {
+			it.Quantity = 1
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO parcel_items (user_id, parcel_id, position, order_number, store, title, variant, quantity, price, currency, image_url, url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			uid, parcelID, pos, it.Order, it.Store, it.Title, it.Variant, it.Quantity, it.Price, it.Currency, it.Image, it.URL); err != nil {
+			return err
+		}
+		pos++
+	}
+	return tx.Commit()
+}

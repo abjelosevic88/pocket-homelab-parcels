@@ -415,6 +415,7 @@ type exportDoc struct {
 	Parcels     []store.Parcel     `json:"parcels"`
 	Events      []store.Event      `json:"events"`
 	Attachments []store.Attachment `json:"attachments"`
+	Items       []store.Item       `json:"items"`
 }
 
 func (s *Server) export(ctx context.Context, uid int64) exportDoc {
@@ -422,6 +423,7 @@ func (s *Server) export(ctx context.Context, uid int64) exportDoc {
 	doc.Parcels, _ = s.store.AllParcels(ctx, uid)
 	doc.Events, _ = s.store.AllEvents(ctx, uid)
 	doc.Attachments, _ = s.store.ListAttachments(ctx, uid, 0)
+	doc.Items, _ = s.store.ListItems(ctx, uid, 0)
 	return doc
 }
 
@@ -478,7 +480,7 @@ func (s *Server) handleImportJSON(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
 	st, _ := s.store.GetSettings(ctx, uid)
-	counts := map[string]int{"parcels": 0, "events": 0, "attachments": 0, "skipped": 0}
+	counts := map[string]int{"parcels": 0, "events": 0, "attachments": 0, "items": 0, "skipped": 0}
 	idOf := func(old int64) (int64, bool) {
 		v, _, ok := s.store.CacheGet(ctx, fmt.Sprintf("import:%d:parcel:%d", uid, old))
 		if !ok {
@@ -563,6 +565,18 @@ func (s *Server) handleImportJSON(w http.ResponseWriter, r *http.Request) {
 		if err := s.store.CreateAttachment(ctx, uid, &a); err == nil {
 			_ = s.store.CachePut(ctx, key, strconv.FormatInt(a.ID, 10))
 			counts["attachments"]++
+		}
+	}
+	byParcel := map[int64][]store.Item{}
+	for _, it := range doc.Items {
+		if pid, ok := ids[it.ParcelID]; ok && strings.TrimSpace(it.Title) != "" {
+			it.Image, it.URL = safeLink(it.Image), safeLink(it.URL)
+			byParcel[pid] = append(byParcel[pid], it)
+		}
+	}
+	for pid, items := range byParcel {
+		if have, _ := s.store.ListItems(ctx, uid, pid); len(have) == 0 && s.store.SetOrderItems(ctx, uid, pid, items) == nil {
+			counts["items"] += len(items)
 		}
 	}
 	s.syncCalendarSoon(uid)
