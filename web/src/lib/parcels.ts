@@ -90,7 +90,7 @@ export function returnText(p: Pick<Parcel, 'return_by' | 'return_state'>): strin
   return `${n} days left to send back`
 }
 
-export const SOURCE: Record<string, string> = { mail: 'Email', manual: 'You', '17track': '17TRACK', cainiao: 'Cainiao', demo: 'Carrier', import: 'Import' }
+export const SOURCE: Record<string, string> = { mail: 'Email', manual: 'You', '17track': '17TRACK', cainiao: 'Cainiao', demo: 'Carrier', import: 'Import', aliexpress: 'AliExpress' }
 export const sourceName = (s: string) => SOURCE[s] || (s ? s.charAt(0).toUpperCase() + s.slice(1) : '')
 
 export function money(minor: number | null | undefined, currency = 'EUR', whole = false): string {

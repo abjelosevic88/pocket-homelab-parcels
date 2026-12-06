@@ -16,6 +16,9 @@ import { useCrumb } from '../components/Layout'
 
 const APP_NAME: Record<AppSlug, string> = { mail: 'Pocket Mail', money: 'Pocket Money', wishlist: 'Pocket Wishlist', inventory: 'Pocket Inventory', calendar: 'Pocket Calendar', tasks: 'Pocket Tasks', contacts: 'Pocket Contacts', documents: 'Pocket Documents' }
 const PROVIDER: Record<string, string> = { '17track': '17TRACK', cainiao: 'Cainiao' }
+// AliExpress gives the day an order was made, not the hour; the steps of its
+// tracking have a real time like any other
+const dayOnly = (e: ParcelEvent) => e.source === 'aliexpress' && e.status === 'pending'
 const ADDED_BY: Record<string, string> = { mail: 'from your email', manual: 'by you', import: 'from an import', demo: 'demo data' }
 
 export default function ParcelPage() {
@@ -126,8 +129,8 @@ function Timeline({ p, onChanged }: { p: Parcel; onChanged: () => void }) {
               <div className="grow">
                 <div className="tl-text">{e.description}</div>
                 <div className="muted small tl-meta">
-                  {e.source !== 'aliexpress' && <span>{fmtISOTime(e.at)}</span>}
-                  {e.location && <span>{e.source !== 'aliexpress' && '· '}{e.location}</span>}
+                  {!dayOnly(e) && <span>{fmtISOTime(e.at)}</span>}
+                  {e.location && <span>{!dayOnly(e) && '· '}{e.location}</span>}
                   <span className={`src-chip src-${e.source}`}>{sourceName(e.source)}</span>
                   {e.status !== 'in_transit' && <span>· {STATUS[e.status]?.label}</span>}
                 </div>

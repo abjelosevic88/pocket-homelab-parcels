@@ -47,12 +47,18 @@ Every half hour Parcels reads the new receipts and updates in Pocket Mail (and s
 
 ## AliExpress orders
 
-| Route | What |
+| Call | What it does |
 |---|---|
-| `POST /import/aliexpress/read {text, url?, cards?}` | Reads the orders on an AliExpress page — "My orders", an order's page or its tracking page — and says what importing each would do; nothing is saved. `cards` are the bookmarklet's one-block-per-order texts; without them `text` is cut at each order number. → `{orders: [{order_number, title, store, ordered_on, price, currency, state, status, closed, tracking_number, carrier, action: add|update|same|skip, why, parcel_id}]}` |
+| `POST /import/aliexpress/read {orders?, tracking?, text?, url?, cards?}` | Says what importing the orders would do; nothing is saved. `orders` are the orders as the AliExpress page holds them (`{order_number, title, items, store, total, currency, day, date, ordered_ms}`), `tracking` is what AliExpress answered about each one's packages (`{order_number, packages: [{number, service, events: [{ms, text, place}]}], error?}`). Without `orders`, the page's `text` (and `url`, `cards`) is read by shape. → `{orders: [{order_number, title, store, ordered_on, price, currency, tracking_number, service, package, packages, events, action: add\|update\|same, tick, why, status, status_text, status_at, parcel_id, wants_tracking}], seen, follows}` |
 | `POST /import/aliexpress {orders}` | Adds and updates the orders sent back from `/read` → `{added, updated, unchanged, skipped, parcels}` |
 
-AliExpress gives buyers no API, so the person brings the page: the bookmarklet on the Import AliExpress orders page sends the text of the AliExpress page they are on (nothing else, and only to this Parcels), or they paste it. Orders are known by their order number: reading a page again adds only new orders, gives known ones their tracking number (from the tracking page), marks finished ones delivered and archives closed ones that never shipped. New orders are added with shop "AliExpress", the item, store, day, price and currency; ones finished, closed or not paid are left out. English, French, German, Spanish, Italian, Portuguese, Dutch, Polish, Russian and Serbo-Croatian pages are read.
+AliExpress gives buyers no API, so the orders come from the person's own browser. The bookmark on the Import AliExpress orders page is a few fixed lines: it opens Parcels and runs the reader Parcels sends back (`web/src/aliexpress/agent.js`), so the reader is always current and the bookmark is dragged once. The reader takes what is data, never what is wording:
+
+- **The orders**: the objects AliExpress's own page renders its order cards from (order number, item names, store, total), read out of the page's component tree; without those, order numbers by their shape (15 to 19 digits, or `orderId=` in a link).
+- **Tracking numbers**: asked of AliExpress the way its own pages ask (`mtop.ae.ld.querydetail`, else `mtop.aliexpress.trade.buyer.order.detail`), one order at a time, at most 60 a click; it stops at once when AliExpress says the person is signed out or wants them to prove they are a person.
+- **The day of the order**: read in the browser, which knows every language's month names.
+
+Where a parcel is comes from the carrier, not from AliExpress's words for it: an order with a tracking number is followed like any parcel; one the carrier says has arrived is offered unticked and, when ticked, added as arrived with its journey; one without a number is offered when it was ordered in the last 30 days. When the carrier knows nothing about a number, the steps AliExpress itself lists are shown until it does. An order with several packages becomes one parcel per package (the price on the first). Only order numbers, names, prices and tracking numbers leave AliExpress, and only to this Parcels; the password and cookies stay there. Pasting a page works too (order and tracking numbers are found by shape).
 
 ## The other Pocket apps
 

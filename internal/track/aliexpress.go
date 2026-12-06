@@ -8,15 +8,27 @@ import (
 	"time"
 )
 
-// AliExpress has no way for a buyer's own program to read their orders, so
-// Parcels reads the pages the person already sees: the "My orders" list, an
-// order's page or its tracking page. The text comes from the bookmarklet
-// (one block per order card, cut out of the page in the browser) or from a
-// whole page someone copied and pasted. Nothing here depends on how the
-// page is built, only on what it says, in the languages AliExpress speaks
-// most.
+// AliExpress gives buyers no way to let another program read their orders,
+// so Parcels takes them from AliExpress in the person's own browser (the
+// bookmarklet, web/src/aliexpress/agent.js) or from text they paste.
+//
+// Nothing here reads what AliExpress *says*. An order's state is words in
+// the person's language ("Completed", "Commande terminée") under labels
+// that change with every redesign ("Order ID" became "Ref. Number"), and
+// guessing at them is what kept breaking. Parcels takes only what has a
+// shape or comes as data:
+//
+//   - the order number: a run of 15 to 19 digits, or orderId= in a link;
+//   - the tracking number: the field AliExpress's own tracking data calls
+//     mailNo, or a number in a known carrier's format;
+//   - the item's name, the store, the total: fields of the order as the
+//     page holds it, or (from pasted text) the longest line of an order.
+//
+// Where a parcel is, and whether it arrived, is the carrier's to say
+// (tracker.go), never AliExpress's order page.
 
-// AliOrder is one AliExpress order read from a page.
+// AliOrder is one AliExpress order, or one package of an order that came
+// in several.
 type AliOrder struct {
 	Order     string `json:"order_number"`
 	Title     string `json:"title"`
@@ -24,22 +36,35 @@ type AliOrder struct {
 	OrderedOn string `json:"ordered_on"` // YYYY-MM-DD
 	Price     *int64 `json:"price"`      // in cents
 	Currency  string `json:"currency"`
-	State     string `json:"state"`  // what AliExpress says, "Awaiting delivery"
-	Status    string `json:"status"` // ours; "" = not paid or not shipped yet
-	Closed    bool   `json:"closed"` // cancelled, closed, not paid: nothing will come
 	Number    string `json:"tracking_number"`
 	Carrier   string `json:"carrier"`
+	Service   string `json:"service"`  // AliExpress's name for how it ships: "AliExpress Standard Shipping"
+	Package   int    `json:"package"`  // which package of the order, from 1; 0 when the order is one package
+	Packages  int    `json:"packages"` // how many packages the order came in
+	// Checked: AliExpress was asked for this order's tracking number, so an
+	// empty Number means it has none yet, not that nobody looked.
+	Checked bool       `json:"checked"`
+	Events  []AliEvent `json:"events"` // AliExpress's own steps, kept when no carrier knows the parcel
 }
 
-// aliOrderLabel introduces an order number on AliExpress pages and emails.
-var aliOrderLabel = regexp.MustCompile(`(?i)(?:order\s*(?:id|no\.?|number|#)|ref(?:erence)?\.?\s*(?:number|no\.?|#)|bestell(?:nummer|-?nr\.?|ungs?-?(?:id|nr\.?|nummer))|n(?:°|º|o\.?|uméro)\s*(?:de\s+)?commande|commande\s*(?:n°|nº|no\.?|#)?|id\s+de\s+(?:la\s+)?commande|n(?:ú|u)mero\s+(?:de|do)\s+pedido|(?:id|n\.?º?)\s+(?:del\s+|do\s+)?pedido|pedido\s*(?:n\.?º|nº|#)?|numero\s+(?:d[ie]l?l?['’]?\s*)?ordine|id\s+ordine|ordine\s*(?:n\.?|#)?|bestelnummer|bestel-?id|numer\s+zamówienia|nr\.?\s+zamówienia|номер\s+заказа|заказ\s*№?|sipariş\s+(?:no|numarası)|broj\s+narudžb[ea]|broj\s+narudzb[ea]|主订单号|订单号)\s*[:：#№]?\s*(\d{12,20})`)
+// AliEvent is one step on AliExpress's tracking page.
+type AliEvent struct {
+	At    string `json:"at"` // RFC 3339
+	Text  string `json:"text"`
+	Place string `json:"place"`
+}
 
 // digitRun is a run of digits. An AliExpress order number is a run of 15
-// to 19 of them; not \b, since on the page the number is often glued to the
-// button after it ("8190123456789012Copy").
+// to 19 of them; not \b, since on the page the number is often glued to
+// the button after it ("8190123456789012Copy").
 var digitRun = regexp.MustCompile(`\d+`)
 
 var onlyDigits = regexp.MustCompile(`^\d+$`)
+
+// AliOrderNumber reports whether s has the shape of an AliExpress order number.
+func AliOrderNumber(s string) bool {
+	return len(s) >= 15 && len(s) <= 19 && onlyDigits.MatchString(s)
+}
 
 // AliBareIDs are the order-number-like numbers in s, each once.
 func AliBareIDs(s string) []string {
@@ -55,276 +80,62 @@ func AliBareIDs(s string) []string {
 // aliURLID finds the order in an AliExpress link (orderId=…, tradeOrderId=…).
 var aliURLID = regexp.MustCompile(`(?i)(?:trade)?order_?ids?=(\d{12,20})|tradeid=(\d{12,20})`)
 
-// aliStates maps what AliExpress says an order is to ours. Earlier rows
-// win, so "awaiting delivery" is read before "delivery".
-var aliStates = []struct {
-	words  []string
-	status string
-	closed bool
-}{
-	{[]string{"awaiting payment", "to pay", "unpaid", "payment pending", "en attente de paiement", "à payer", "warten auf zahlung", "zahlung ausstehend", "pendiente de pago", "esperando pago", "in attesa di pagamento", "aguardando pagamento", "wacht op betaling", "oczekuje na płatność", "ожидает оплаты", "čeka uplatu"}, "", true},
-	{[]string{"closed", "cancelled", "canceled", "order closed", "order cancelled", "fermée", "fermé", "annulée", "annulé", "commande fermée", "commande annulée", "geschlossen", "storniert", "abgebrochen", "cerrado", "cancelado", "chiuso", "annullato", "fechado", "gesloten", "geannuleerd", "zamknięte", "anulowane", "закрыт", "отменён", "отменен", "zatvoreno", "otkazano"}, "", true},
-	{[]string{"awaiting delivery", "to receive", "à recevoir", "en attente de la livraison", "en transit", "commande expédiée", "shipped", "in transit", "awaiting receipt", "en attente de livraison", "en attente de réception", "expédié", "expédiée", "en cours de livraison", "warten auf lieferung", "versendet", "versandt", "unterwegs", "esperando entrega", "pendiente de recibir", "enviado", "en camino", "in attesa di consegna", "spedito", "aguardando entrega", "a caminho", "verzonden", "wacht op levering", "wysłane", "oczekuje na dostawę", "отправлен", "ожидает получения", "poslano", "čeka isporuku"}, StatusInTransit, false},
-	{[]string{"awaiting shipment", "to ship", "processing", "en traitement", "en préparation", "à envoyer", "en attente d'envoi", "en attente d’envoi", "awaiting dispatch", "not shipped", "en attente d'expédition", "en attente d’expédition", "à expédier", "en cours de traitement", "warten auf versand", "versand ausstehend", "in bearbeitung", "pendiente de envío", "esperando envío", "in attesa di spedizione", "in elaborazione", "aguardando envio", "wacht op verzending", "oczekuje na wysyłkę", "ожидает отправки", "čeka slanje"}, StatusPending, false},
-	{[]string{"completed", "finished", "delivered", "order completed", "order finished", "terminée", "terminé", "complétée", "complété", "commande terminée", "commande complétée", "commande livrée", "livraison effectuée", "reçue", "reçu", "finalisée", "livré", "livrée", "abgeschlossen", "zugestellt", "erledigt", "completado", "finalizado", "entregado", "completato", "consegnato", "concluído", "entregue", "voltooid", "bezorgd", "zakończone", "dostarczone", "завершен", "доставлен", "završeno", "isporučeno"}, StatusDelivered, false},
+// AliOrderInURL is the order an AliExpress link names, "" when none.
+func AliOrderInURL(u string) string {
+	if m := aliURLID.FindStringSubmatch(u); m != nil {
+		return firstNonEmpty(m[1], m[2])
+	}
+	return ""
 }
 
-// aliNoise are the buttons and labels on an order card that are never the
-// thing ordered.
-var aliNoise = regexp.MustCompile(`(?i)^(?:copy|copier|kopieren|copiar|copia|kopiëren|kopiuj|копировать|kopiraj|order details?|view details|détails de la commande|bestelldetails|detalles del pedido|dettagli dell['’]ordine|detalhes do pedido|track(?: order)?|suivre(?: la commande)?|sendung verfolgen|seguir(?: pedido)?|traccia(?: ordine)?|rastrear(?: pedido)?|confirm (?:received|receipt)|edit address|change address|track status|details|détails|details? >|confirmer la réception|erhalt bestätigen|confirmar recepción|conferma ricezione|add to cart|ajouter au panier|in den warenkorb|buy (?:this )?again|acheter à nouveau|erneut kaufen|volver a comprar|riacquista|comprar novamente|delete|supprimer|löschen|eliminar|elimina|more|plus|mehr|más|altro|mais|contact (?:seller|store)|contacter le vendeur|verkäufer kontaktieren|leave (?:feedback|a review)|laisser un avis|bewertung abgeben|dejar comentario|return/refund|returns?(?: & refunds?)?|refund|remboursement|rückerstattung|reembolso|rimborso|pay now|payer maintenant|jetzt bezahlen|pagar ahora|paga ora|cancel order|annuler la commande|bestellung stornieren|cancelar pedido|annulla ordine|view orders?|orders?|mes commandes|meine bestellungen|mis pedidos|i miei ordini|meus pedidos|all|tout|alle|todo|tutti|todos|x\s*\d+|\d+\s*x|qty:?\s*\d+|quantity:?\s*\d+|choice|plus|aliexpress)$`)
-
-var aliDateLabel = regexp.MustCompile(`(?i)(?:^(?:date|datum|fecha|data|дата)\s*[:：]|order(?:ed)?\s*(?:date|time|on|placed)|placed\s+on|date\s+(?:de\s+(?:la\s+)?)?commande|commandé\s+le|commande\s+passée\s+le|bestelldatum|bestellt\s+am|fecha\s+(?:del\s+)?pedido|data\s+(?:dell['’]\s*)?ordine|data\s+do\s+pedido|besteldatum|data\s+zamówienia|дата\s+заказа|datum\s+narudžbe)\s*[:：]?\s*(.+)`)
-
-var aliStoreLabel = regexp.MustCompile(`(?i)^(?:store|seller|shop|boutique|vendeur|geschäft|shop name|store name|tienda|vendedor|negozio|venditore|loja|winkel|sklep|магазин|prodavač|trgovina)\s*[:：]\s*(.+)$`)
-
-// aliChoice is AliExpress's "Choice" badge in front of a store's name.
-var aliChoice = regexp.MustCompile(`(?i)^\W*choice\s*[|·•]\s*`)
-
-var aliStoreWord = regexp.MustCompile(`(?i)\b(?:store|shop|official|boutique|flagship|factory|mall|outlet|trading|co\.?,?\s*ltd|tienda|negozio|loja|geschäft|магазин)\b`)
-
-var aliTotalLabel = regexp.MustCompile(`(?i)^(?:order\s+)?(?:total|totale|gesamt(?:summe|betrag)?|montant(?:\s+total)?|importe\s+total|total\s+del\s+pedido|valor\s+total|totaal|razem|suma|итого|ukupno)\b`)
-
 // moneyRe finds an amount with its currency on either side.
-var moneyRe = regexp.MustCompile(`(?i)(US\s?\$|USD|CA\s?\$|C\$|CAD|AU\s?\$|A\$|AUD|NZ\s?\$|NZD|MX\s?\$|MXN|R\$|BRL|€|EUR|£|GBP|CHF|zł|PLN|₽|руб\.?|RUB|KM|BAM|RSD|din\.?|kn|HRK|Kč|CZK|Ft|HUF|lei|RON|kr|SEK|NOK|DKK|₺|TL|TRY|₴|UAH|¥|JPY|CNY|₩|KRW|₪|ILS|\$)?\s?(\d{1,3}(?:[ .,\x{00a0}\x{202f}]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s?(US\s?\$|USD|CA\s?\$|CAD|AUD|NZD|MXN|BRL|€|EUR|£|GBP|CHF|zł|PLN|₽|руб\.?|RUB|KM|BAM|RSD|din\.?|kn|HRK|Kč|CZK|Ft|HUF|lei|RON|kr|SEK|NOK|DKK|₺|TL|TRY|₴|UAH|JPY|CNY|₩|KRW|₪|ILS|\$)?`)
+var moneyRe = regexp.MustCompile(`(?i)(US\s?\$|USD|CA\s?\$|C\$|CAD|AU\s?\$|A\$|AUD|NZ\s?\$|NZD|MX\s?\$|MXN|R\$|BRL|€|EUR|£|GBP|CHF|zł|PLN|₽|руб\.?|RUB|KM|BAM|RSD|din\.?|kn|HRK|Kč|CZK|Ft|HUF|lei|RON|kr|SEK|NOK|DKK|₺|TL|TRY|₴|UAH|¥|JPY|CNY|₩|KRW|₪|ILS|\$)?\s?(\d{1,3}(?:[ .,\x{00a0}\x{202f}]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s?(US\s?\$|USD|CA\s?\$|\$\s?CA|CAD|AUD|NZD|MXN|BRL|€|EUR|£|GBP|CHF|zł|PLN|₽|руб\.?|RUB|KM|BAM|RSD|din\.?|kn|HRK|Kč|CZK|Ft|HUF|lei|RON|kr|SEK|NOK|DKK|₺|TL|TRY|₴|UAH|JPY|CNY|₩|KRW|₪|ILS|\$)?`)
 
 var currencyCodes = map[string]string{
-	"us$": "USD", "usd": "USD", "$": "USD", "ca$": "CAD", "c$": "CAD", "cad": "CAD", "au$": "AUD", "a$": "AUD", "aud": "AUD", "nz$": "NZD", "nzd": "NZD",
+	"us$": "USD", "usd": "USD", "$": "USD", "ca$": "CAD", "$ca": "CAD", "c$": "CAD", "cad": "CAD", "au$": "AUD", "a$": "AUD", "aud": "AUD", "nz$": "NZD", "nzd": "NZD",
 	"mx$": "MXN", "mxn": "MXN", "r$": "BRL", "brl": "BRL", "€": "EUR", "eur": "EUR", "£": "GBP", "gbp": "GBP", "chf": "CHF", "zł": "PLN", "pln": "PLN",
 	"₽": "RUB", "руб": "RUB", "руб.": "RUB", "rub": "RUB", "km": "BAM", "bam": "BAM", "rsd": "RSD", "din": "RSD", "din.": "RSD", "kn": "HRK", "hrk": "HRK",
 	"kč": "CZK", "czk": "CZK", "ft": "HUF", "huf": "HUF", "lei": "RON", "ron": "RON", "sek": "SEK", "nok": "NOK", "dkk": "DKK", "₺": "TRY", "tl": "TRY", "try": "TRY",
 	"₴": "UAH", "uah": "UAH", "¥": "CNY", "cny": "CNY", "jpy": "JPY", "₩": "KRW", "krw": "KRW", "₪": "ILS", "ils": "ILS",
 }
 
-// ReadAliExpress reads the orders on an AliExpress page. cards are the
-// order cards the bookmarklet cut out of the page (one order each); without
-// them the page's text is cut at each order number. pageURL names the order
-// on an order's own page or tracking page.
-func ReadAliExpress(text, pageURL string, cards []string) []AliOrder {
-	urlOrder := ""
-	if m := aliURLID.FindStringSubmatch(pageURL); m != nil {
-		urlOrder = firstNonEmpty(m[1], m[2])
-	}
-	out := readAliCards(cards, urlOrder)
-	// the cards the bookmarklet cut out held no order: read the whole page
-	if len(out) == 0 && strings.TrimSpace(text) != "" {
-		out = readAliCards(aliCards(text), urlOrder)
-	}
-	// an order's own page that shows no order number: the link names it
-	if len(out) == 0 && urlOrder != "" {
-		o := readAliCard(text)
-		o.Order = urlOrder
-		out = append(out, o)
-	}
-	return out
-}
-
-func readAliCards(cards []string, urlOrder string) []AliOrder {
-	var out []AliOrder
-	seen := map[string]int{}
-	for _, c := range cards {
-		o := readAliCard(c)
-		if o.Order == "" && len(cards) == 1 {
-			o.Order = urlOrder
-		}
-		if o.Order == "" && o.Number == "" {
+// Amounts are the prices written in s, in cents with their currency, in
+// the order they stand.
+func Amounts(s string) (cents []int64, currency string) {
+	for _, m := range moneyRe.FindAllStringSubmatch(s, -1) {
+		cur := firstNonEmpty(m[1], m[3])
+		if cur == "" {
 			continue
 		}
-		key := firstNonEmpty(o.Order, "#"+o.Number)
-		if i, ok := seen[key]; ok {
-			out[i] = mergeAli(out[i], o)
+		v, ok := parseAmount(m[2])
+		if !ok {
 			continue
 		}
-		seen[key] = len(out)
-		out = append(out, o)
+		cents = append(cents, v)
+		if currency == "" {
+			currency = currencyCodes[strings.ToLower(strings.ReplaceAll(cur, " ", ""))]
+			if currency == "" {
+				currency = strings.ToUpper(cur)
+			}
+		}
 	}
-	return out
+	return cents, currency
 }
 
-// aliCards cuts a page's text into one block per order: from a little
-// before each order number (the order's state and date come first on the
-// orders page) to the next one.
-func aliCards(text string) []string {
-	lines := splitLines(text)
-	var starts []int
-	idAt := map[int]bool{}
-	for i, l := range lines {
-		if aliOrderLabel.MatchString(l) || i > 0 && aliOrderLabel.MatchString(lines[i-1]+" "+l) && !aliOrderLabel.MatchString(lines[i-1]) {
-			idAt[i] = true
+// Amount is the one price written in s: nil when it holds none, or several
+// different ones (which of them is the total would be a guess).
+func Amount(s string) (*int64, string) {
+	cents, cur := Amounts(s)
+	if len(cents) == 0 {
+		return nil, ""
+	}
+	for _, c := range cents[1:] {
+		if c != cents[0] {
+			return nil, ""
 		}
 	}
-	// no "Order ID" anywhere (a language we don't know, or the label is an
-	// icon): cut at each line that holds one order-like number
-	if len(idAt) == 0 {
-		for i, l := range lines {
-			if len(AliBareIDs(l)) == 1 && len(l) < 120 {
-				idAt[i] = true
-			}
-		}
-	}
-	for i := range lines {
-		if !idAt[i] {
-			continue
-		}
-		start := i
-		// the state, the date, "Order details" above the number belong to it
-		for k := 1; k <= 4 && i-k >= 0 && !idAt[i-k]; k++ {
-			l := lines[i-k]
-			if aliDateLabel.MatchString(l) || aliStateOf(l) != nil && len(l) < 60 {
-				start = i - k
-				continue
-			}
-			break
-		}
-		if len(starts) > 0 && start <= starts[len(starts)-1] {
-			start = i
-		}
-		starts = append(starts, start)
-	}
-	if len(starts) == 0 {
-		return []string{text}
-	}
-	var out []string
-	for n, s := range starts {
-		end := len(lines)
-		if n+1 < len(starts) {
-			end = starts[n+1]
-		}
-		out = append(out, strings.Join(lines[s:end], "\n"))
-	}
-	return out
-}
-
-func splitLines(text string) []string {
-	var out []string
-	for _, l := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
-		l = strings.TrimSpace(strings.Join(strings.Fields(l), " "))
-		if l != "" {
-			out = append(out, l)
-		}
-	}
-	return out
-}
-
-// readAliCard reads one order.
-func readAliCard(card string) AliOrder {
-	var o AliOrder
-	lines := splitLines(card)
-	joined := strings.Join(lines, "\n")
-	if m := aliOrderLabel.FindStringSubmatch(strings.Join(lines, " ")); m != nil {
-		o.Order = m[1]
-	} else if m := aliURLID.FindStringSubmatch(joined); m != nil {
-		o.Order = firstNonEmpty(m[1], m[2])
-	} else if ids := AliBareIDs(joined); len(ids) == 1 {
-		o.Order = ids[0]
-	}
-	// the state: the first line that is one
-	for _, l := range lines {
-		if st := aliStateIn(l, len(l) > 60); st != nil {
-			o.State, o.Status, o.Closed = l, st.status, st.closed
-			break
-		}
-	}
-	// the day it was ordered
-	for i, l := range lines {
-		if m := aliDateLabel.FindStringSubmatch(l); m != nil {
-			d := ParseLooseDate(m[1])
-			if d == "" && i+1 < len(lines) {
-				d = ParseLooseDate(lines[i+1])
-			}
-			if d != "" {
-				o.OrderedOn = d
-				break
-			}
-		}
-	}
-	o.Price, o.Currency = aliPrice(lines)
-	o.Store = aliStore(lines)
-	o.Title = aliTitle(lines, o)
-	// a tracking number on an order's page or its tracking page
-	for _, sh := range Extract(Email{Text: joined}) {
-		if sh.Number == o.Order || onlyDigits.MatchString(sh.Number) && len(sh.Number) >= 15 && Detect(sh.Number) == "" {
-			continue
-		}
-		o.Number, o.Carrier = sh.Number, sh.Carrier
-		if o.Carrier == "" {
-			o.Carrier = "cainiao"
-		}
-		break
-	}
-	if o.Number != "" && (o.Status == "" || o.Status == StatusPending) && !o.Closed {
-		o.Status = StatusInTransit
-	}
-	return o
-}
-
-type aliState = struct {
-	words  []string
-	status string
-	closed bool
-}
-
-func aliStateOf(l string) *aliState { return aliStateIn(l, false) }
-
-// aliStateIn is the state a line starts with; gluedOnly takes it only when
-// the next label is glued on ("CompletedOrder date: …"), for long lines
-// that are otherwise a product's name.
-func aliStateIn(l string, gluedOnly bool) *aliState {
-	orig := strings.TrimSpace(strings.Trim(l, ":•·-"))
-	low := strings.ToLower(orig)
-	for i := range aliStates {
-		for _, w := range aliStates[i].words {
-			// the whole line, or the line starts with it ("Awaiting delivery · 3 items")
-			if !gluedOnly && (low == w || strings.HasPrefix(low, w+" ") || strings.HasPrefix(low, w+",") || strings.HasPrefix(low, w+"·")) {
-				return &aliStates[i]
-			}
-			// glued to the next label on the page ("CompletedOrder date: …")
-			if len(low) == len(orig) && strings.HasPrefix(low, w) && len(orig) > len(w) && orig[len(w)] >= 'A' && orig[len(w)] <= 'Z' {
-				return &aliStates[i]
-			}
-		}
-	}
-	return nil
-}
-
-// aliPrice is the order's total: the line marked total, else the first price.
-func aliPrice(lines []string) (*int64, string) {
-	try := func(l string) (*int64, string, bool) {
-		for _, m := range moneyRe.FindAllStringSubmatch(l, -1) {
-			cur := firstNonEmpty(m[1], m[3])
-			if cur == "" {
-				continue
-			}
-			if v, ok := parseAmount(m[2]); ok {
-				code := currencyCodes[strings.ToLower(strings.ReplaceAll(cur, " ", ""))]
-				if code == "" {
-					code = strings.ToUpper(cur)
-				}
-				return &v, code, true
-			}
-		}
-		return nil, "", false
-	}
-	for i, l := range lines {
-		if aliTotalLabel.MatchString(l) {
-			if v, c, ok := try(l); ok {
-				return v, c
-			}
-			if i+1 < len(lines) {
-				if v, c, ok := try(lines[i+1]); ok {
-					return v, c
-				}
-			}
-		}
-	}
-	for _, l := range lines {
-		if aliDateLabel.MatchString(l) || aliOrderLabel.MatchString(l) {
-			continue
-		}
-		if v, c, ok := try(l); ok {
-			return v, c
-		}
-	}
-	return nil, ""
+	v := cents[0]
+	return &v, cur
 }
 
 // parseAmount reads 1.234,56 / 1,234.56 / 12,34 / 12 as cents.
@@ -354,43 +165,150 @@ func parseAmount(s string) (int64, bool) {
 	return whole*100 + cents, true
 }
 
-func aliStore(lines []string) string {
-	for _, l := range lines {
-		if m := aliStoreLabel.FindStringSubmatch(l); m != nil {
-			return clip(strings.TrimRight(m[1], " >›»"), 120)
-		}
+// AliOrdersFromText finds AliExpress orders in text a person pasted or an
+// old bookmarklet sent: the page cut at each order number. cards are blocks
+// already cut one per order; pageURL names the order on an order's own
+// page. What comes out is each order's number, the tracking number when the
+// text shows one, and a name, a price and a day when the block leaves no
+// doubt about them.
+func AliOrdersFromText(text, pageURL string, cards []string) []AliOrder {
+	urlOrder := AliOrderInURL(pageURL)
+	out := aliFromBlocks(cards, urlOrder)
+	if len(out) == 0 && strings.TrimSpace(text) != "" {
+		out = aliFromBlocks(aliBlocks(text), urlOrder)
 	}
-	for _, l := range lines {
-		s := strings.TrimSpace(strings.TrimRight(l, " >›»"))
-		if len(s) < 3 || len(s) > 60 || aliNoise.MatchString(s) || aliStateOf(s) != nil {
-			continue
-		}
-		if aliStoreWord.MatchString(s) && len(strings.Fields(s)) <= 8 {
-			// "Choice | Shop1104699029 Store": the Choice badge is not the store
-			return strings.TrimSpace(aliChoice.ReplaceAllString(s, ""))
-		}
+	// an order's own page that shows no order number: the link names it
+	if len(out) == 0 && urlOrder != "" {
+		o := aliFromBlock(text)
+		o.Order = urlOrder
+		out = append(out, o)
 	}
-	return ""
+	return out
 }
 
-// aliTitle is the thing ordered: the longest line that is not a label, a
-// price, a date, a state or a button.
-func aliTitle(lines []string, o AliOrder) string {
+func aliFromBlocks(blocks []string, urlOrder string) []AliOrder {
+	var out []AliOrder
+	seen := map[string]int{}
+	for _, b := range blocks {
+		o := aliFromBlock(b)
+		if o.Order == "" && len(blocks) == 1 {
+			o.Order = urlOrder
+		}
+		if o.Order == "" && o.Number == "" {
+			continue
+		}
+		key := firstNonEmpty(o.Order, "#"+o.Number)
+		if i, ok := seen[key]; ok {
+			out[i] = MergeAli(out[i], o)
+			continue
+		}
+		seen[key] = len(out)
+		out = append(out, o)
+	}
+	return out
+}
+
+// aliBlocks cuts a page's text into one block per order: at each line that
+// holds one order-like number. The short lines right above a number (the
+// order's state and day stand first on the orders page) go with the order
+// below them; a long line or a price belongs to the order above.
+func aliBlocks(text string) []string {
+	lines := splitLines(text)
+	var at []int
+	for i, l := range lines {
+		if len(l) < 160 && len(AliBareIDs(l)) == 1 {
+			at = append(at, i)
+		}
+	}
+	if len(at) == 0 {
+		return []string{text}
+	}
+	var starts []int
+	for n, i := range at {
+		start, floor := i, 0
+		if n > 0 {
+			floor = at[n-1] + 1
+		}
+		for k := 1; k <= 3 && i-k >= floor; k++ {
+			// a long line or a price ends the order above
+			if cents, _ := Amounts(lines[i-k]); len(lines[i-k]) > 40 || len(cents) > 0 {
+				break
+			}
+			start = i - k
+		}
+		starts = append(starts, start)
+	}
+	var out []string
+	for n, s := range starts {
+		end := len(lines)
+		if n+1 < len(starts) {
+			end = starts[n+1]
+		}
+		out = append(out, strings.Join(lines[s:end], "\n"))
+	}
+	return out
+}
+
+func splitLines(text string) []string {
+	var out []string
+	for _, l := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
+		l = strings.TrimSpace(strings.Join(strings.Fields(l), " "))
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// aliFromBlock reads one order's block of text.
+func aliFromBlock(block string) AliOrder {
+	var o AliOrder
+	lines := splitLines(block)
+	joined := strings.Join(lines, "\n")
+	if id := AliOrderInURL(joined); id != "" {
+		o.Order = id
+	} else if ids := AliBareIDs(aliNoLinks(joined)); len(ids) == 1 {
+		o.Order = ids[0]
+	}
+	// a tracking number, when the block shows one (an order's tracking page)
+	for _, sh := range Extract(Email{Text: joined}) {
+		if sh.Number == o.Order || onlyDigits.MatchString(sh.Number) && len(sh.Number) >= 15 && Detect(sh.Number) == "" {
+			continue
+		}
+		o.Number, o.Carrier = sh.Number, "cainiao"
+		break
+	}
+	for _, l := range lines {
+		if d := ParseLooseDate(l); d != "" && len(l) < 60 {
+			o.OrderedOn = d
+			break
+		}
+	}
+	o.Price, o.Currency = Amount(aliNoLinks(joined))
+	o.Title = aliLongestLine(lines, o)
+	return o
+}
+
+var aliLinkRe = regexp.MustCompile(`(?i)https?://\S+`)
+
+func aliNoLinks(s string) string { return aliLinkRe.ReplaceAllString(s, " ") }
+
+// aliLongestLine is the thing ordered, as far as text alone can tell: the
+// longest line of the order that is words, not a number, a price or a link.
+func aliLongestLine(lines []string, o AliOrder) string {
 	best := ""
 	for _, l := range lines {
 		s := strings.TrimSpace(l)
 		low := strings.ToLower(s)
 		switch {
-		case len(s) < 6, aliNoise.MatchString(s), aliStateOf(s) != nil && len(s) < 60, aliOrderLabel.MatchString(s), aliDateLabel.MatchString(s),
-			aliTotalLabel.MatchString(s), aliStoreLabel.MatchString(s), s == o.Store, o.Store != "" && strings.TrimSpace(aliChoice.ReplaceAllString(strings.TrimRight(s, " >›»"), "")) == o.Store, strings.HasPrefix(low, "http"), strings.Contains(low, "tracking"),
-			o.Number != "" && strings.Contains(strings.ToUpper(s), o.Number), o.Order != "" && strings.Contains(s, o.Order):
+		case len(s) < 12, strings.HasPrefix(low, "http"), o.Order != "" && strings.Contains(s, o.Order),
+			o.Number != "" && strings.Contains(strings.ToUpper(s), o.Number):
 			continue
 		}
-		// a line that is mostly a price or a number
-		if m := moneyRe.FindString(s); m != "" && len(m) >= len(s)-3 {
+		if cents, _ := Amounts(s); len(cents) > 0 && letters(moneyRe.ReplaceAllString(s, "")) < 8 {
 			continue
 		}
-		if letters(s) < 4 {
+		if letters(s)*2 < len([]rune(s)) {
 			continue
 		}
 		if len(s) > len(best) {
@@ -434,9 +352,8 @@ func uniqueStrings(v []string) []string {
 	return out
 }
 
-// mergeAli fills what one reading of an order missed from another (the
-// orders page and the tracking page of the same order).
-func mergeAli(a, b AliOrder) AliOrder {
+// MergeAli fills what one reading of an order missed from another.
+func MergeAli(a, b AliOrder) AliOrder {
 	if a.Title == "" {
 		a.Title = b.Title
 	}
@@ -449,15 +366,16 @@ func mergeAli(a, b AliOrder) AliOrder {
 	if a.Price == nil {
 		a.Price, a.Currency = b.Price, b.Currency
 	}
-	if a.State == "" {
-		a.State, a.Status, a.Closed = b.State, b.Status, b.Closed
-	}
 	if a.Number == "" && b.Number != "" {
 		a.Number, a.Carrier = b.Number, b.Carrier
-		if a.Status == "" || a.Status == StatusPending {
-			a.Status = StatusInTransit
-		}
 	}
+	if a.Service == "" {
+		a.Service = b.Service
+	}
+	if len(a.Events) == 0 {
+		a.Events = b.Events
+	}
+	a.Checked = a.Checked || b.Checked
 	return a
 }
 
@@ -486,7 +404,8 @@ var (
 
 // ParseLooseDate reads a day the way shops write it — "Nov 12, 2026",
 // "12 nov. 2026", "12. November 2026", "2026-11-12", "12.11.2026" — as
-// YYYY-MM-DD; "" when it is none.
+// YYYY-MM-DD; "" when it is none, or names a month in a language it does
+// not know. The day an order was placed is nice to have, never needed.
 func ParseLooseDate(s string) string {
 	mk := func(y, m, d int) string {
 		t := time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC)
@@ -520,8 +439,7 @@ func ParseLooseDate(s string) string {
 	return ""
 }
 
-// AliExpressTrackingURL is the order's tracking page on AliExpress, where
-// its tracking number is.
+// AliExpressTrackingURL is the order's tracking page on AliExpress.
 func AliExpressTrackingURL(order string) string {
 	if order == "" {
 		return ""
@@ -536,3 +454,6 @@ func AliExpressURL(order string) string {
 	}
 	return "https://www.aliexpress.com/p/order/detail.html?orderId=" + url.QueryEscape(order)
 }
+
+// Clip cuts s to at most n bytes without splitting a character.
+func Clip(s string, n int) string { return clip(s, n) }

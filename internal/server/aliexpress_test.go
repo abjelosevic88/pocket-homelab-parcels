@@ -3,135 +3,238 @@ package server
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/abjelosevic88/pocket-homelab-parcels/internal/pocket"
+	"github.com/abjelosevic88/pocket-homelab-parcels/internal/track"
 )
 
-const aliPage = `Awaiting delivery
-Order date: Nov 12, 2026
-Order ID: 8187654321098765
-Copy
-Baseus Official Store
-USB C Cable 100W Fast Charging
-€4.21
-x2
-Total:€8.42
-Track order
-Awaiting shipment
-Order date: Nov 20, 2026
-Order ID: 8188000011112222
-Copy
-Camping Lantern Rechargeable LED
-Total:€12.00
-Completed
-Order date: Oct 30, 2026
-Order ID: 3036123456789012
-Copy
-UGREEN USB C Hub 6 in 1
-Total:€23.50
-Closed
-Order date: Oct 2, 2026
-Order ID: 3035999988887777
-Copy
-Phone case clear
-Total:€1.99`
-
-func aliActions(t *testing.T, r map[string]any) map[string]string {
+func aliRows(t *testing.T, r map[string]any) map[string]map[string]any {
 	t.Helper()
-	out := map[string]string{}
+	out := map[string]map[string]any{}
 	for _, o := range r["orders"].([]any) {
 		m := o.(map[string]any)
-		out[m["order_number"].(string)] = m["action"].(string)
+		key := m["order_number"].(string)
+		if n, _ := m["tracking_number"].(string); n != "" && out[key] != nil {
+			key += "/" + n
+		}
+		out[key] = m
 	}
 	return out
 }
 
+// ticked are the rows the page would send back: offered ticked, to add or update.
+func ticked(r map[string]any) []any {
+	var out []any
+	for _, o := range r["orders"].([]any) {
+		if m := o.(map[string]any); m["tick"] == true {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		if ok() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("never happened: %s", what)
+}
+
+// Orders come from AliExpress as data, their tracking numbers from
+// AliExpress's own tracking data, and where each parcel is from the
+// carrier. No word AliExpress shows is read: the same orders in any
+// language import the same.
 func TestAliExpressImport(t *testing.T) {
 	a := newApp(t, nil)
 	ctx := context.Background()
-	// no tracking service in tests
-	a.ok(a.alice, "PUT", "/api/v1/settings", map[string]any{"track_cainiao": false})
-
-	read := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", map[string]any{"text": aliPage, "url": "https://www.aliexpress.com/p/order/index.html"})
-	want := map[string]string{"8187654321098765": "add", "8188000011112222": "add", "3036123456789012": "skip", "3035999988887777": "skip"}
-	if got := aliActions(t, read); len(got) != 4 || got["8187654321098765"] != "add" || got["8188000011112222"] != "add" || got["3036123456789012"] != "skip" || got["3035999988887777"] != "skip" {
-		t.Fatalf("plan = %v, want %v", got, want)
+	uid := a.ids["Alice"]
+	day := func(ago int) string { return time.Now().AddDate(0, 0, -ago).Format("2006-01-02") }
+	ms := func(ago int) int64 { return time.Now().AddDate(0, 0, -ago).UnixMilli() }
+	at := func(ago int) string { return time.Now().AddDate(0, 0, -ago).UTC().Format(time.RFC3339) }
+	// the carrier knows two of the parcels: one on its way, one that came
+	a.s.cainiao = &fakeCainiao{res: map[string]*track.Result{
+		"LP00712345678901": {Number: "LP00712345678901", Found: true, Status: track.StatusInTransit, Text: "Departed from country of origin", At: at(2),
+			Events: []track.Event{{At: at(4), Status: track.StatusInTransit, Description: "Received by logistics company"}, {At: at(2), Status: track.StatusInTransit, Description: "Departed from country of origin"}}},
+		"LP00700000000002": {Number: "LP00700000000002", Found: true, Status: track.StatusDelivered, Text: "Delivered", At: at(60),
+			Events: []track.Event{{At: at(70), Status: track.StatusInTransit, Description: "Departed"}, {At: at(60), Status: track.StatusDelivered, Description: "Delivered"}}},
+	}}
+	orders := []map[string]any{
+		// shipped, the carrier follows it
+		{"order_number": "3077643681796097", "title": "Guitar Luthier Tools Kit", "store": "Shop1104699029 Store", "total": "US $30.64", "currency": "USD", "ordered_ms": ms(20)},
+		// not shipped yet, placed yesterday; its day comes as words in French
+		{"order_number": "3078307379366097", "title": "Powerbank", "items": 2, "total": "28,42 $CA", "currency": "CAD", "date": time.Now().AddDate(0, 0, -1).Format("2006-01-02")},
+		// came two months ago
+		{"order_number": "3075898066656097", "title": "USB cable", "total": "US $2.00", "ordered_ms": ms(75)},
+		// cancelled last spring: no tracking number, long ago
+		{"order_number": "3070000000000001", "title": "Phone case", "total": "US $1.99", "ordered_ms": ms(200)},
+		// shipped by a carrier Cainiao knows nothing of; AliExpress shows its steps
+		{"order_number": "3079000000000005", "title": "Desk lamp", "total": "€12.00", "ordered_ms": ms(10)},
+		{"order_number": "not an order", "title": "junk"},
 	}
-	// the browser sends back what it read; skipped ones stay out
-	res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": read["orders"]})
-	if num(res, "added") != 2 || num(res, "skipped") != 2 {
+	page := map[string]any{"url": "https://www.aliexpress.com/p/order/index.html", "orders": orders}
+
+	// first the orders alone: AliExpress is still to be asked for the numbers
+	first := aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page))
+	if len(first) != 5 {
+		t.Fatalf("want 5 orders, got %v", first)
+	}
+	for k, m := range first {
+		if m["wants_tracking"] != true || m["action"] != "add" {
+			t.Errorf("%s before asking: %v", k, m)
+		}
+	}
+
+	// then with what AliExpress answered
+	page["tracking"] = []map[string]any{
+		{"order_number": "3077643681796097", "packages": []map[string]any{{"number": "LP00712345678901", "service": "AliExpress Selection Standard"}}},
+		{"order_number": "3078307379366097", "packages": []any{}},
+		{"order_number": "3075898066656097", "packages": []map[string]any{{"number": "lp 0070 0000 0000 02"}}},
+		{"order_number": "3070000000000001", "packages": []any{}},
+		{"order_number": "3079000000000005", "packages": []map[string]any{{"number": "SELLER123456789", "service": "Seller's Shipping Method",
+			"events": []map[string]any{{"ms": ms(3), "text": "Arrived at sorting center", "place": "Liège"}, {"ms": ms(6), "text": "Shipped"}, {"ms": 12, "text": "nonsense time"}}}}},
+	}
+	read := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page)
+	rows := aliRows(t, read)
+	check := func(order string, tick bool, why, status string) {
+		t.Helper()
+		m := rows[order]
+		if m == nil || m["action"] != "add" || m["tick"] != tick || m["why"] != why || m["status"] != status || m["wants_tracking"] == true {
+			t.Errorf("%s = %v, want tick=%v why=%q status=%q", order, m, tick, why, status)
+		}
+	}
+	check("3077643681796097", true, "On its way", "in_transit")
+	check("3078307379366097", true, "No tracking number yet", "")
+	check("3075898066656097", false, "Already delivered", "delivered")
+	check("3070000000000001", false, "No tracking number yet", "")
+	check("3079000000000005", true, "Has a tracking number", "")
+	if m := rows["3078307379366097"]; m["title"] != "Powerbank + 1 more" || num(m, "price") != 2842 || m["currency"] != "CAD" || m["ordered_on"] != day(1) {
+		t.Errorf("powerbank = %v", m)
+	}
+	if m := rows["3075898066656097"]; m["tracking_number"] != "LP00700000000002" {
+		t.Errorf("number not normalized: %v", m)
+	}
+
+	// the ticked ones come in
+	res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(read)})
+	if num(res, "added") != 3 || num(res, "skipped") != 0 {
 		t.Fatalf("import = %v", res)
 	}
-	list := a.ok(a.alice, "GET", "/api/v1/parcels?view=all", nil)["parcels"].([]any)
-	if len(list) != 2 {
-		t.Fatalf("want 2 parcels, got %d", len(list))
-	}
-	first, err := a.st.ParcelByOrder(ctx, a.ids["Alice"], "8187654321098765", false)
+	guitar, err := a.st.ParcelByOrder(ctx, uid, "3077643681796097", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Title != "USB C Cable 100W Fast Charging" || first.Shop != "AliExpress" || first.Price == nil || *first.Price != 842 || first.Currency != "EUR" ||
-		first.OrderedOn != "2026-11-12" || first.Status != "in_transit" || first.Source != "aliexpress" || first.TrackingNumber != "" {
-		t.Errorf("first order = %+v", first)
+	if guitar.Title != "Guitar Luthier Tools Kit" || guitar.Shop != "AliExpress" || guitar.Price == nil || *guitar.Price != 3064 || guitar.Currency != "USD" ||
+		guitar.OrderedOn != day(20) || guitar.Source != "aliexpress" || guitar.TrackingNumber != "LP00712345678901" || guitar.Carrier != "cainiao" || guitar.Provider != "cainiao" {
+		t.Errorf("guitar = %+v", guitar)
 	}
-	if second, _ := a.st.ParcelByOrder(ctx, a.ids["Alice"], "8188000011112222", false); second == nil || second.Status != "pending" {
-		t.Errorf("second order = %+v", second)
+	// the carrier's steps arrive by themselves
+	waitFor(t, "the carrier's steps", func() bool {
+		p, _ := a.st.GetParcel(ctx, uid, guitar.ID)
+		return p.Status == track.StatusInTransit && p.StatusText == "Departed from country of origin"
+	})
+	if bank, _ := a.st.ParcelByOrder(ctx, uid, "3078307379366097", false); bank == nil || bank.Status != "pending" || bank.TrackingNumber != "" {
+		t.Errorf("powerbank = %+v", bank)
 	}
-
-	// the same page again adds nothing
-	again := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", map[string]any{"text": aliPage})
-	if got := aliActions(t, again); got["8187654321098765"] != "same" || got["8188000011112222"] != "same" {
-		t.Errorf("second read = %v", got)
+	// no carrier knows the lamp: AliExpress's own steps are its journey
+	lamp, _ := a.st.ParcelByOrder(ctx, uid, "3079000000000005", false)
+	if lamp == nil || lamp.Status != track.StatusInTransit || lamp.StatusText != "Arrived at sorting center" || lamp.Location != "Liège" {
+		t.Fatalf("lamp = %+v", lamp)
 	}
-	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": again["orders"]}); num(res, "added") != 0 {
-		t.Errorf("second import added %v", res)
-	}
-
-	// the order's tracking page gives it its number
-	trackPage := "Tracking number: LP00712345678901\nCopy\nNov 28, 2026 Departed from country of origin"
-	tr := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", map[string]any{"text": trackPage, "url": "https://www.aliexpress.com/p/tracking/index.html?tradeOrderId=8187654321098765"})
-	if got := aliActions(t, tr); got["8187654321098765"] != "update" {
-		t.Fatalf("tracking page plan = %v", tr)
-	}
-	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": tr["orders"]}); num(res, "updated") != 1 {
-		t.Errorf("tracking page import = %v", res)
-	}
-	if p, _ := a.st.GetParcel(ctx, a.ids["Alice"], first.ID); p.TrackingNumber != "LP00712345678901" || p.Carrier != "cainiao" {
-		t.Errorf("after the tracking page: %+v", p)
+	if evs, _ := a.st.ListEvents(ctx, uid, lamp.ID); len(evs) != 3 {
+		t.Errorf("lamp steps = %+v", evs)
 	}
 
-	// a shipping email naming the other order gives it its number
-	st, _ := a.st.GetSettings(ctx, a.ids["Alice"])
-	var sr scanResult
-	a.s.readEmail(ctx, a.ids["Alice"], st, pocket.MessageFull{
-		Message: pocket.Message{ID: 41, Subject: "Order 8188000011112222: shipped", From: pocket.Address{Name: "AliExpress", Addr: "transaction@notice.aliexpress.com"}, Date: "2026-11-25T10:00:00Z"},
-		Text:    "Your order has shipped.\nOrder ID: 8188000011112222\nTracking number: RR123456785CN\nTrack order",
-	}, &sr)
-	if sr.Updated != 1 || sr.Found != 0 {
-		t.Errorf("email scan = %+v", sr)
-	}
-	if p, _ := a.st.ParcelByOrder(ctx, a.ids["Alice"], "8188000011112222", false); p == nil || p.TrackingNumber != "RR123456785CN" {
-		t.Errorf("after the email: %+v", p)
+	// the same page again changes nothing; only the powerbank is still asked about
+	delete(page, "tracking")
+	again := aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page))
+	if again["3077643681796097"]["action"] != "same" || again["3077643681796097"]["wants_tracking"] == true || again["3078307379366097"]["action"] != "same" || again["3078307379366097"]["wants_tracking"] != true {
+		t.Errorf("second read = %v", again)
 	}
 
-	// the order finished on AliExpress: delivered
-	done := `Completed
-Order date: Nov 12, 2026
-Order ID: 8187654321098765
-USB C Cable 100W Fast Charging
-Total:€8.42`
-	d := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", map[string]any{"text": done})
-	a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": d["orders"]})
-	if p, _ := a.st.GetParcel(ctx, a.ids["Alice"], first.ID); p.Status != "delivered" || p.DeliveredAt == "" {
-		t.Errorf("after Completed: %+v", p)
+	// it shipped in two packages: the parcel gets the first number, the second is a new parcel
+	page["tracking"] = []map[string]any{{"order_number": "3078307379366097", "packages": []map[string]any{{"number": "LP00799999999991"}, {"number": "LP00799999999992"}}}}
+	shipped := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page)
+	sr := aliRows(t, shipped)
+	if sr["3078307379366097"]["action"] != "update" || sr["3078307379366097/LP00799999999992"]["action"] != "add" || num(sr["3078307379366097/LP00799999999992"], "packages") != 2 {
+		t.Fatalf("two packages = %v", sr)
+	}
+	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(shipped)}); num(res, "updated") != 1 || num(res, "added") != 1 {
+		t.Fatalf("two packages import = %v", res)
+	}
+	both, _ := a.st.ParcelsByOrder(ctx, uid, "3078307379366097")
+	if len(both) != 2 || both[0].TrackingNumber != "LP00799999999991" || both[1].TrackingNumber != "LP00799999999992" || both[1].Title != "Powerbank + 1 more (package 2 of 2)" || both[1].Price != nil || both[0].Price == nil {
+		t.Errorf("two packages = %+v", both)
+	}
+	// and once more: nothing new, nothing doubled
+	third := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page)
+	if n := len(ticked(third)); n != 0 {
+		t.Errorf("third read still offers %d: %v", n, third)
+	}
+	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": []any{aliRows(t, third)["3078307379366097"], aliRows(t, third)["3077643681796097"]}}); num(res, "added") != 0 || num(res, "updated") != 0 || num(res, "unchanged") != 2 {
+		t.Errorf("third import = %v", res)
+	}
+
+	// the parcel that came long ago, ticked by hand: added as delivered, with its journey
+	old := rows["3075898066656097"]
+	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": []any{old}}); num(res, "added") != 1 {
+		t.Fatalf("old parcel import = %v", res)
+	}
+	cable, _ := a.st.ParcelByOrder(ctx, uid, "3075898066656097", false)
+	if cable == nil || cable.Status != track.StatusDelivered || cable.DeliveredAt == "" || cable.Provider != "" {
+		t.Fatalf("cable = %+v", cable)
+	}
+	if evs, _ := a.st.ListEvents(ctx, uid, cable.ID); len(evs) != 3 {
+		t.Errorf("cable steps = %+v", evs)
 	}
 
 	// Bob's orders are his own: Alice's order is new to him
-	if got := aliActions(t, a.ok(a.bob, "POST", "/api/v1/import/aliexpress/read", map[string]any{"text": aliPage})); got["8187654321098765"] != "add" {
+	if got := aliRows(t, a.ok(a.bob, "POST", "/api/v1/import/aliexpress/read", page)); got["3077643681796097"]["action"] != "add" {
 		t.Errorf("Bob's plan = %v", got)
 	}
 	// nonsense from the browser is left out
 	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": []any{map[string]any{"order_number": "drop table"}, map[string]any{}}}); num(res, "skipped") != 2 {
 		t.Errorf("bad orders = %v", res)
+	}
+}
+
+// A page pasted in (a phone, no bookmarks bar): orders are found by their
+// numbers, in a language Parcels knows no word of, and nothing is claimed
+// about where they are.
+func TestAliExpressPaste(t *testing.T) {
+	a := newApp(t, nil)
+	ctx := context.Background()
+	a.ok(a.alice, "PUT", "/api/v1/settings", map[string]any{"track_cainiao": false})
+	today := time.Now().Format("02.01.2006")
+	text := "Narudžbe\nIsporučeno\n12.03.2025\n8190123456789012 Kopiraj\nBežične slušalice s kutijom za punjenje\n€9.99\nNa putu\n" + today + "\n8190123456789999 Kopiraj\nUSB kabel dva metra brzo punjenje\n€2.10\n"
+	read := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", map[string]any{"text": text})
+	rows := aliRows(t, read)
+	if len(rows) != 2 || rows["8190123456789012"]["tick"] != false || rows["8190123456789999"]["tick"] != true || rows["8190123456789999"]["why"] != "No tracking number on this page" {
+		t.Fatalf("plan = %v", rows)
+	}
+	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(read)}); num(res, "added") != 1 {
+		t.Fatalf("import = %v", res)
+	}
+	// a shipping email naming the order gives it its number
+	st, _ := a.st.GetSettings(ctx, a.ids["Alice"])
+	var sr scanResult
+	a.s.readEmail(ctx, a.ids["Alice"], st, pocket.MessageFull{
+		Message: pocket.Message{ID: 41, Subject: "Order 8190123456789999: shipped", From: pocket.Address{Name: "AliExpress", Addr: "transaction@notice.aliexpress.com"}, Date: "2026-11-25T10:00:00Z"},
+		Text:    "Your order has shipped.\nOrder ID: 8190123456789999\nTracking number: RR123456785CN\nTrack order",
+	}, &sr)
+	if sr.Updated != 1 || sr.Found != 0 {
+		t.Errorf("email scan = %+v", sr)
+	}
+	if p, _ := a.st.ParcelByOrder(ctx, a.ids["Alice"], "8190123456789999", false); p == nil || p.TrackingNumber != "RR123456785CN" {
+		t.Errorf("after the email: %+v", p)
+	}
+	// an order's tracking page pasted: its number is known by its shape
+	tr := aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", map[string]any{"text": "Broj za praćenje\nLP00712345678901\nKopiraj", "url": "https://www.aliexpress.com/p/tracking/index.html?tradeOrderId=8190123456789012"}))
+	if m := tr["8190123456789012"]; m == nil || m["tracking_number"] != "LP00712345678901" || m["tick"] != true {
+		t.Errorf("tracking page = %v", tr)
 	}
 }

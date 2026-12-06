@@ -14,7 +14,7 @@ export type ImportSource = {
 export const IMPORT_SOURCES: ImportSource[] = [
   {
     id: 'aliexpress', name: 'AliExpress', icon: 'store', color: '#e62e04',
-    what: 'Every order on your AliExpress orders page, with one click of a bookmark or by pasting the page. Tracking numbers come from each order’s tracking page.',
+    what: 'Every order on your AliExpress orders page with its tracking number, with one click of a bookmark. Works in any language AliExpress is set to.',
     to: '/import/aliexpress',
   },
 ]

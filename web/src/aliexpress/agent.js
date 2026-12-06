@@ -1,0 +1,464 @@
+// Runs on AliExpress, in the person's own browser, as the body of
+// function(port): the bookmarklet (a few fixed lines, see bookmarklet.ts)
+// opens Pocket Parcels, Parcels sends this file back, and the bookmarklet
+// runs it. So what is here is always the version of the Parcels that is
+// asked, and the bookmark never has to be dragged again.
+//
+// It takes from AliExpress only what is data, never what is wording:
+//
+//  1. The orders the page holds. The orders page is a React app fed by
+//     mtop.aliexpress.trade.buyer.order.list; each order card is rendered
+//     from an object with orderId, orderLines[].itemTitle, storeName,
+//     totalPriceText, currencyCode. Those objects are read where they are:
+//     in the page's component tree, and in the first answer the page keeps
+//     (window.__INIT_DATA_CALLBACK__). If neither is there (a redesign, the
+//     phone site), the order numbers are read off the page by their shape:
+//     a run of 15 to 19 digits, or orderId= in a link.
+//  2. Each order's tracking number, asked for the way AliExpress's own
+//     pages ask: window.lib.mtop.request to mtop.ae.ld.querydetail (the
+//     tracking page's call; the number is mailNo), else to
+//     mtop.aliexpress.trade.buyer.order.detail with channel "tracking" (the
+//     orders page's own "Track" pop-up; the number is trackingNumber).
+//
+// Nothing is read from labels, states or buttons' words, so the language
+// AliExpress speaks and the names it gives things do not matter. Only what
+// is found leaves the page, and only to the Pocket Parcels that sent this.
+//
+// port: { post(message), on(handler), origin }.
+
+var W = window, D = document
+var ORDER = /^\d{12,20}$/
+var ITEM_LINK = /\/item\/\d+/
+var ORDER_LINK = /(?:trade)?order_?ids?=(\d{12,20})/i
+
+function isObj(v) { return v !== null && typeof v === 'object' }
+function str(v) { return typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '' }
+function plain(v) { return str(v).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() }
+
+// ---- what AliExpress knows of the person's settings (its own cookie) ----
+function cookiePart(key) {
+  var m = /(?:^|;\s*)aep_usuc_f=([^;]*)/.exec(D.cookie || '')
+  if (!m) return ''
+  var r = new RegExp('(?:^|&)' + key + '=([^&]*)').exec(m[1])
+  return r ? r[1] : ''
+}
+
+// ---- a moment given as a number, among an object's own fields ----
+function momentIn(o) {
+  var now = Date.now() + 864e5
+  for (var k in o) {
+    if (!/date|time|gmt/i.test(k)) continue
+    var n = typeof o[k] === 'number' ? o[k] : /^\d{10,13}$/.test(o[k]) ? Number(o[k]) : 0
+    if (n > 1262304000 && n < 1e11) n *= 1000
+    if (n > 1262304000000 && n < now) return n
+  }
+  return 0
+}
+
+// ---- a day as it is written, in whatever language. The browser knows the
+// month names of every language (Intl), so none are listed here: the names
+// are made for the language of the page, of AliExpress's setting and of the
+// browser, and looked for in the text. ----
+function locales() {
+  var out = []
+  ;[D.documentElement.lang, cookiePart('b_locale').replace('_', '-'), navigator.language].concat(navigator.languages || [], ['en']).forEach(function (l) {
+    if (!l) return
+    try { l = Intl.getCanonicalLocales(l)[0] } catch (e) { return }
+    ;[l, l.split('-')[0]].forEach(function (x) { if (out.indexOf(x) < 0) out.push(x) })
+  })
+  return out
+}
+var monthTable = null
+function months() {
+  if (monthTable) return monthTable
+  monthTable = []
+  locales().forEach(function (loc) {
+    // each month alone and as it is written next to a day (many languages
+    // change its ending there), long and short
+    ;[{ month: 'long' }, { month: 'short' }, { month: 'long', day: 'numeric' }, { month: 'short', day: 'numeric' }].forEach(function (opt) {
+      try {
+        opt.timeZone = 'UTC'
+        var f = new Intl.DateTimeFormat(loc, opt)
+        for (var m = 0; m < 12; m++) f.formatToParts(new Date(Date.UTC(2021, m, 15))).forEach(function (part) {
+          var name = part.value.toLowerCase().replace(/\.$/, '')
+          if (part.type === 'month' && !/\d/.test(name) && name.length >= (/^[a-z]+$/.test(name) ? 3 : 2)) monthTable.push([name, m + 1])
+        })
+      } catch (e) { /* a language this browser does not know */ }
+    })
+  })
+  monthTable.sort(function (a, b) { return b[0].length - a[0].length })
+  return monthTable
+}
+// does this language write the day before the month, in numbers?
+function dayFirst() {
+  try {
+    var parts = new Intl.DateTimeFormat(locales()[0], { timeZone: 'UTC' }).formatToParts(new Date(Date.UTC(2021, 10, 25))).filter(function (x) { return x.type === 'day' || x.type === 'month' })
+    return !(parts[0] && parts[0].type === 'month')
+  } catch (e) { return true }
+}
+function iso(y, m, d) {
+  var t = new Date(Date.UTC(y, m - 1, d))
+  if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31) || t.getUTCMonth() !== m - 1 || t.getTime() > Date.now() + 2 * 864e5) return ''
+  return y + '-' + pad(m) + '-' + pad(d)
+}
+function dayOf(text) {
+  var t = String(text || '').toLowerCase().replace(/\d{1,2}:\d{2}(:\d{2})?/g, ' ')
+  if (!t || t.length > 200) return ''
+  var raw = t.match(/\d+/g) || [], yi = -1
+  for (var i = 0; i < raw.length; i++) if (raw[i].length === 4 && +raw[i] >= 2005 && +raw[i] <= 2100) { yi = i; break }
+  if (yi < 0) return ''
+  var y = +raw[yi]
+  var small = function (v) { return v !== undefined && v.length <= 2 }
+  // a month by its name, and the day next to it
+  // (first as a word of its own; then glued to a word before it, as Hebrew writes "in December")
+  var table = months()
+  for (var pass = 0; pass < 2; pass++) for (var k = 0; k < table.length; k++) {
+    var at = t.indexOf(table[k][0])
+    if (at < 0 || pass === 0 && at > 0 && /\p{L}/u.test(t[at - 1])) continue
+    var d = small(raw[yi - 1]) ? raw[yi - 1] : small(raw[yi + 1]) ? raw[yi + 1] : ''
+    return d ? iso(y, table[k][1], +d) : ''
+  }
+  // all in numbers: the year first (2026-11-30, 2026年11月30日), else the two before it
+  if (small(raw[yi + 1]) && small(raw[yi + 2]) && !small(raw[yi - 1])) return iso(y, +raw[yi + 1], +raw[yi + 2])
+  if (!small(raw[yi - 1]) || !small(raw[yi - 2])) return ''
+  var a = +raw[yi - 2], b = +raw[yi - 1]
+  if (a > 12) return iso(y, b, a)
+  if (b > 12) return iso(y, a, b)
+  return dayFirst() ? iso(y, b, a) : iso(y, a, b)
+}
+function pad(n) { return (n < 10 ? '0' : '') + n }
+
+// ---- 1. the orders the page holds ----
+
+// an order as the orders page keeps it: { orderId, orderLines: [...] }
+function orderData(v) {
+  if (!isObj(v)) return null
+  var id = str(v.orderId)
+  return ORDER.test(id) && Array.isArray(v.orderLines) ? v : null
+}
+
+function fromData(d, src) {
+  var lines = d.orderLines.filter(isObj)
+  var buttons = Array.isArray(d.buttons) ? d.buttons.map(function (b) { return isObj(b) ? str(b.type) : '' }).filter(Boolean) : []
+  return {
+    order_number: str(d.orderId), title: plain(lines[0] && lines[0].itemTitle), items: lines.length, store: plain(d.storeName),
+    total: plain(d.totalPriceText), currency: str(d.currencyCode), date: plain(d.orderDateText), day: dayOf(d.orderDateText), ordered_ms: momentIn(d), buttons: buttons, src: src,
+  }
+}
+
+function fiberOf(el) {
+  for (var k in el) if (k.indexOf('__reactFiber$') === 0 || k.indexOf('__reactInternalInstance$') === 0) return el[k]
+  return null
+}
+
+// every order object in the page's component trees, in the order they show
+function ordersInTree(diag) {
+  var out = [], seen = {}, roots = [], met = new WeakSet()
+  var els = D.body.getElementsByTagName('*')
+  for (var i = 0; i < els.length && i < 30000; i++) {
+    var f = fiberOf(els[i])
+    while (f && !met.has(f)) { met.add(f); if (!f.return) roots.push(f); f = f.return }
+  }
+  if (!roots.length) return out
+  diag.react = true
+  function take(d) {
+    if (!d || seen[d.orderId]) return
+    seen[d.orderId] = 1
+    if (!diag.sample) diag.sample = shape(d, 0)
+    out.push(fromData(d, 'page data'))
+  }
+  var n = 0
+  roots.forEach(function (root) {
+    var stack = [root]
+    while (stack.length && n++ < 600000) {
+      var f = stack.pop()
+      if (f.sibling) stack.push(f.sibling)
+      if (f.child) stack.push(f.child)
+      var p = f.memoizedProps
+      if (!isObj(p) || Array.isArray(p)) continue
+      // the order is the props themselves, or one of them, or its "fields"
+      take(orderData(p))
+      var c = 0
+      for (var k in p) {
+        if (c++ > 40) break
+        var v = p[k]
+        if (!isObj(v) || k === 'children') continue
+        take(orderData(v) || orderData(v.fields))
+      }
+    }
+  })
+  return out
+}
+
+// the orders in the first answer the page got and keeps for its own scripts
+function ordersInFirstAnswer(diag, done) {
+  var out = [], fired = false
+  function end() { if (!fired) { fired = true; done(out) } }
+  if (typeof W.__INIT_DATA_CALLBACK__ !== 'function') return end()
+  setTimeout(end, 1500)
+  try {
+    W.__INIT_DATA_CALLBACK__(function (r) {
+      try {
+        var data = r && r.data && r.data.data
+        if (isObj(data)) {
+          diag.first_answer = true
+          for (var k in data) {
+            var d = isObj(data[k]) ? orderData(data[k].fields) : null
+            if (!d) continue
+            if (!diag.sample) diag.sample = shape(d, 0)
+            out.push(fromData(d, 'first answer'))
+          }
+          for (var h in data) if (isObj(data[h]) && isObj(data[h].fields) && data[h].fields.statusTabList) diag.tabs = shape(data[h].fields.statusTabList, 0, 'statusTabList')
+        }
+      } catch (e) { diag.first_answer_error = String(e) }
+      end()
+    }, end)
+  } catch (e) { end() }
+}
+
+// the order numbers the page shows, by their shape, each with its box
+function ordersOnPage() {
+  function ids(t) {
+    var m = (t || '').match(/\d+/g) || [], o = []
+    m.forEach(function (v) { if (v.length >= 15 && v.length <= 19 && o.indexOf(v) < 0) o.push(v) })
+    return o
+  }
+  function all(e) {
+    var o = ids(e.innerText)
+    ;[].forEach.call(e.querySelectorAll('a[href]'), function (a) { var m = ORDER_LINK.exec(a.href); if (m && o.indexOf(m[1]) < 0) o.push(m[1]) })
+    return o
+  }
+  var out = [], seen = {}, els = D.body.querySelectorAll('*')
+  for (var i = 0; i < els.length; i++) {
+    var e = els[i], id = null
+    if (e.tagName === 'A') { var lm = ORDER_LINK.exec(e.href || ''); if (lm) id = lm[1] }
+    if (!id) {
+      if (e.children.length > 2 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(e.tagName)) continue
+      var t = e.textContent || ''
+      if (t.length > 80) continue
+      var m = ids(t)
+      if (m.length !== 1) continue
+      id = m[0]
+    }
+    if (seen[id]) continue
+    seen[id] = 1
+    // the biggest box around it that holds no other order
+    var c = e
+    while (c.parentElement && c.parentElement !== D.body) {
+      var p = c.parentElement
+      if (all(p).some(function (x) { return x !== id })) break
+      c = p
+    }
+    // the thing ordered: the words of a link to an item's page
+    var title = ''
+    ;[].forEach.call(c.querySelectorAll('a[href]'), function (a) {
+      var w = plain(a.textContent || a.getAttribute('title') || '')
+      if (ITEM_LINK.test(a.href) && w.length > title.length) title = w
+    })
+    if (!title) [].forEach.call(c.querySelectorAll('img[alt]'), function (im) { var w = plain(im.alt); if (w.length > title.length && w.length > 12) title = w })
+    // the day it was ordered: the first line of the box that reads as a day
+    var text = (c.innerText || '').slice(0, 6000), day = ''
+    text.split('\n').some(function (line) { day = dayOf(line); return !!day })
+    out.push({ order_number: id, title: title, day: day, card: text, src: 'page text' })
+  }
+  return out
+}
+
+// ---- a value's structure without what it says: field names, kinds of
+// values, and codes (UPPER_CASE words, short values of type/status/code
+// fields). It goes into the report a person can copy when something reads
+// wrong, so the reader can be fitted without their orders being sent. ----
+function isCode(k, x) {
+  if (typeof x !== 'string' || x.length < 2 || x.length > 40 || !/^[A-Za-z][A-Za-z0-9_]*$/.test(x) || /\d{4}/.test(x)) return false
+  if (/zip|post|phone|mobile|country|province|city|addr|name|title|nick|mail|id$/i.test(k)) return false
+  return /^[A-Z0-9]+(_[A-Z0-9]+)+$/.test(x) || /(type|code|status|state|tab|tag|scene|node|channel)$/i.test(k)
+}
+
+function shape(v, depth, key) {
+  if (v === null || v === undefined) return null
+  if (typeof v === 'boolean') return 'yes/no'
+  if (typeof v === 'number') return v > 1262304000000 && v < 4102444800000 ? 'moment' : 'number'
+  if (typeof v === 'string') {
+    if (isCode(key || '', v)) return v
+    if (/^\d+$/.test(v)) return v.length + ' digits'
+    if (/^(https?:)?\/\//.test(v)) return 'link'
+    return 'text ' + v.length
+  }
+  if (depth > 9) return '…'
+  if (Array.isArray(v)) return v.length ? [shape(v[0], depth + 1, key), '× ' + v.length] : []
+  var o = {}, n = 0
+  for (var k in v) {
+    if (n++ > 70) { o['…'] = 'more'; break }
+    o[k.replace(/\d{6,}/g, function (m) { return '<' + m.length + ' digits>' })] = shape(v[k], depth + 1, k)
+  }
+  return o
+}
+
+// ---- 2. each order's tracking number, asked as AliExpress's pages ask ----
+
+function mtop(api, data) {
+  return new Promise(function (resolve, reject) {
+    // AliExpress's helper has its own time limit; this one is for when it never answers at all
+    setTimeout(function () { reject({ ret: ['no answer in 25 seconds'] }) }, 25000)
+    try {
+      W.lib.mtop.request({ api: api, type: 'GET', v: '1.0', needLogin: true, timeout: 15000, dataType: 'originaljsonp', data: data }).then(resolve, reject)
+    } catch (e) { reject(e) }
+  })
+}
+
+function why(e) {
+  if (isObj(e) && Array.isArray(e.ret)) return e.ret.join(', ').slice(0, 200)
+  if (isObj(e) && e.message) return String(e.message).slice(0, 200)
+  return String(e).slice(0, 200)
+}
+
+function steps(list) {
+  var out = []
+  if (!Array.isArray(list)) return out
+  list.slice(0, 40).forEach(function (d) {
+    if (!isObj(d)) return
+    var ms = typeof d.time === 'number' ? d.time : /^\d{10,13}$/.test(d.time) ? Number(d.time) : 0
+    if (ms > 0 && ms < 1e11) ms *= 1000
+    var rich = Array.isArray(d.nodeDescRichTextList) && isObj(d.nodeDescRichTextList[0]) ? d.nodeDescRichTextList[0].richText : ''
+    var text = plain(d.trackingDetailDesc) || plain(rich) || plain(d.trackingName) || plain(d.nodeDesc)
+    if (ms && text) out.push({ ms: ms, text: text.slice(0, 300), place: plain(d.detailedLocation).slice(0, 120) })
+  })
+  return out
+}
+
+// every value of a field with one of these names, anywhere in an answer
+function fieldsNamed(v, names, out, depth) {
+  if (!isObj(v) || depth > 12) return out
+  for (var k in v) {
+    var x = v[k]
+    if (names.indexOf(k) >= 0 && (typeof x === 'string' || typeof x === 'number') && String(x).length >= 6 && String(x).length <= 40) { if (out.indexOf(String(x)) < 0) out.push(String(x)) }
+    else if (isObj(x)) fieldsNamed(x, names, out, depth + 1)
+  }
+  return out
+}
+
+var NUMBER_FIELDS = ['mailNo', 'trackingNumber', 'logisticsNo']
+
+// the tracking page's data: data.module.trackingDetailLineList[].mailNo
+function packagesOfTracking(r) {
+  var mod = r && r.data && r.data.module, out = []
+  var lines = isObj(mod) && Array.isArray(mod.trackingDetailLineList) ? mod.trackingDetailLineList : []
+  lines.forEach(function (l) {
+    if (!isObj(l) || !str(l.mailNo)) return
+    var partner = isObj(l.logisticsCpInfo) ? plain(l.logisticsCpInfo.cpName) : '', service = plain(l.logisticsCarrierName)
+    out.push({ number: str(l.mailNo), service: service && partner && service !== partner ? service + ' (' + partner + ')' : service || partner, events: steps(l.detailList) })
+  })
+  if (!out.length) fieldsNamed(r && r.data, NUMBER_FIELDS, [], 0).forEach(function (n) { out.push({ number: n, service: '', events: [] }) })
+  return out
+}
+
+// the orders page's "Track" pop-up: data.data[detail_logistic_package_block…].fields.packageInfoList[].trackingNumber
+function packagesOfDetail(r) {
+  var data = r && r.data && r.data.data, out = []
+  if (isObj(data)) for (var k in data) {
+    if (k.indexOf('detail_logistic_package_block') < 0 || !isObj(data[k]) || !isObj(data[k].fields)) continue
+    var list = data[k].fields.packageInfoList
+    if (Array.isArray(list)) list.forEach(function (p) { if (isObj(p) && str(p.trackingNumber)) out.push({ number: str(p.trackingNumber), service: '', events: [] }) })
+  }
+  if (!out.length) fieldsNamed(r && r.data, NUMBER_FIELDS, [], 0).forEach(function (n) { out.push({ number: n, service: '', events: [] }) })
+  return out
+}
+
+function trackOne(order, diag) {
+  var region = cookiePart('region') || 'US'
+  if (region === 'CN') region = 'US'
+  var locale = cookiePart('b_locale') || 'en_US'
+  var off = -new Date().getTimezoneOffset(), abs = Math.abs(off)
+  var zone = /([A-Z]+[+-][0-9]+)/.exec(new Date().toString())
+  return mtop('mtop.ae.ld.querydetail', {
+    tradeOrderId: order, terminalType: 'PC', needPageDisplayInfo: true, timeZone: 'GMT' + (off >= 0 ? '+' : '-') + pad(Math.floor(abs / 60)) + ':' + pad(abs % 60),
+    _lang: (locale.split('_')[0] || 'en') + '_' + region, _currency: cookiePart('c_tp') || 'USD',
+  }).then(function (r) {
+    var packages = packagesOfTracking(r)
+    if (!diag.tracking || packages.length && !diag.tracking_found) { diag.tracking = shape(r && r.data, 0); diag.tracking_found = packages.length > 0 }
+    // an answer of another make than the tracking page's: ask the other way
+    if (!packages.length && !(r && r.data && isObj(r.data.module))) throw { ret: ['no module in the answer'] }
+    return { order_number: order, packages: packages, via: 'tracking' }
+  }).catch(function (first) {
+    if (stops(why(first))) return { order_number: order, packages: [], error: why(first) }
+    return mtop('mtop.aliexpress.trade.buyer.order.detail', { tradeOrderId: order, timeZone: zone ? zone[1] : undefined, clientPlatform: 'pc', channel: 'tracking', shipToCountry: region, _lang: locale }).then(function (r) {
+      if (!diag.detail) diag.detail = shape(r && r.data, 0)
+      return { order_number: order, packages: packagesOfDetail(r), via: 'order' }
+    }).catch(function (second) {
+      return { order_number: order, packages: [], error: why(first) + ' / ' + why(second) }
+    })
+  })
+}
+
+// answers after which asking again would only annoy AliExpress: not signed
+// in, or it wants a person to prove they are one
+function stops(reason) { return /SESSION|LOGIN|SID_INVALID|AUTH_REJECT|ILLEGAL_ACCESS|USER_VALIDATE|RGV587|punish|FLOW_LIMIT|FAIL_SYS_TOKEN_EMPTY/i.test(reason) }
+
+// ---- a line at the corner of the AliExpress page while it works ----
+var box = null
+function say(t) {
+  if (!t) { if (box) box.remove(); box = null; return }
+  if (!box) {
+    box = D.createElement('div')
+    box.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:16px;max-width:360px;background:#1f2328;color:#fff;font:14px/1.4 system-ui,sans-serif;padding:10px 14px;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.3)'
+    D.body.appendChild(box)
+  }
+  box.textContent = 'Pocket Parcels: ' + t
+}
+
+// ---- go ----
+var diag = { v: 3, page: location.host + location.pathname, mtop: !!(W.lib && W.lib.mtop && typeof W.lib.mtop.request === 'function'), react: false, first_answer: false }
+var busy = false
+
+port.on(function (m) {
+  if (!m || m.kind !== 'pocket-parcels-track' || busy) return
+  var list = (Array.isArray(m.orders) ? m.orders : []).filter(function (x) { return ORDER.test(x) }).slice(0, 60)
+  if (!diag.mtop) {
+    port.post({ kind: 'pocket-parcels-tracking-done', diag: diag, error: 'This AliExpress page has nothing to ask for tracking numbers with. Open My orders on www.aliexpress.com and click the button there.' })
+    return
+  }
+  busy = true
+  var k = 0, stopped = ''
+  function next() {
+    if (k >= list.length) { busy = false; say(''); port.post({ kind: 'pocket-parcels-tracking-done', diag: diag, error: stopped }); return }
+    var order = list[k++]
+    if (stopped) { port.post({ kind: 'pocket-parcels-tracked', result: { order_number: order, packages: [], error: stopped }, done: k, total: list.length }); return next() }
+    say('getting tracking numbers, ' + k + ' of ' + list.length + '…')
+    trackOne(order, diag).then(function (res) {
+      if (res.error && stops(res.error)) stopped = res.error
+      port.post({ kind: 'pocket-parcels-tracked', result: res, done: k, total: list.length })
+      setTimeout(next, 300)
+    })
+  }
+  next()
+})
+
+ordersInFirstAnswer(diag, function (first) {
+  var tree = []
+  try { tree = ordersInTree(diag) } catch (e) { diag.tree_error = String(e) }
+  var shown = []
+  try { shown = ordersOnPage() } catch (e) { diag.page_error = String(e) }
+  // one list. The page's data says which orders there are; what the page
+  // shows only fills in a name. Without data, what the page shows is all.
+  var orders = [], at = {}
+  ;[tree, first].forEach(function (list) {
+    list.forEach(function (o) {
+      if (at[o.order_number] === undefined) { at[o.order_number] = orders.length; orders.push(o); return }
+      var have = orders[at[o.order_number]]
+      for (var f in o) if (f !== 'src' && (have[f] === undefined || have[f] === '' || have[f] === 0)) have[f] = o[f]
+    })
+  })
+  var data = orders.length > 0
+  shown.forEach(function (o) {
+    if (at[o.order_number] !== undefined) { var have = orders[at[o.order_number]]; if (!have.title) have.title = o.title; return }
+    if (!data) { at[o.order_number] = orders.length; orders.push(o) }
+  })
+  // the page of one order (its tracking or details page): its address names it
+  var named = ORDER_LINK.exec(location.search)
+  if (named && at[named[1]] === undefined && !data) orders.unshift({ order_number: named[1], title: '', src: 'page address' })
+  diag.found = { page_data: tree.length, first_answer: first.length, page_text: shown.length }
+  var d = { kind: 'pocket-parcels-orders', v: 3, url: location.href, orders: orders.slice(0, 500), diag: diag }
+  // nothing found: send the page's words, so Parcels can say what it got
+  if (!orders.length) d.text = (D.body.innerText || '').slice(0, 200000)
+  port.post(d)
+})

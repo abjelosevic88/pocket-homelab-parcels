@@ -17,68 +17,238 @@ import (
 // ---- AliExpress orders ----
 //
 // AliExpress gives buyers no way to let another program read their orders,
-// so the person brings the page they already see: the bookmarklet on
-// AliExpress (one click on "My orders" or an order's tracking page) or the
-// page copied and pasted. Parcels reads the orders on it, shows what it
-// would do — add the new ones, give known ones their tracking number, mark
-// finished ones delivered — and does it once the person says so. Orders
-// come in by their order number, so reading the same page again only adds
-// what is new; a shipping email that names the order later fills in its
-// tracking number (mailscan.go).
+// so they come from the person's own browser: the bookmarklet on AliExpress
+// (web/src/aliexpress/agent.js) sends the orders the page holds and asks
+// AliExpress, as the page itself does, for each order's tracking number; or
+// the person pastes a page. Parcels shows what it would do and does it once
+// the person says so.
+//
+// What is taken from AliExpress is identity only: the order number, the
+// tracking number, a name. Where a parcel is comes from the carrier: an
+// order's state on AliExpress is words in the person's language under
+// labels that change, and reading those is what used to break (see
+// track/aliexpress.go). So an order with a tracking number is followed like
+// any parcel, a parcel the carrier says has arrived is offered as arrived,
+// and an order without a number is one AliExpress has not shipped yet as
+// far as anyone can tell.
 
 const aliShop = "AliExpress"
 
-var aliOrderNumber = regexp.MustCompile(`^\d{10,20}$`)
+var aliOrderNumber = regexp.MustCompile(`^\d{12,20}$`)
 
-// aliView is one order on the page and what importing it would do.
+// aliOrderIn is an order as the page on AliExpress holds it.
+type aliOrderIn struct {
+	Order     string `json:"order_number"`
+	Title     string `json:"title"`
+	Items     int    `json:"items"` // how many different things the order holds
+	Store     string `json:"store"`
+	Total     string `json:"total"`      // "US $30.64", as written
+	Currency  string `json:"currency"`   // ISO code
+	Date      string `json:"date"`       // as written
+	Day       string `json:"day"`        // YYYY-MM-DD, read in the browser, which knows every language's months
+	OrderedMS int64  `json:"ordered_ms"` // when the page gives the moment itself
+	Card      string `json:"card"`       // the text of the order's box, when that is all there was
+}
+
+// aliTrackIn is what AliExpress answered about one order's packages.
+type aliTrackIn struct {
+	Order    string `json:"order_number"`
+	Error    string `json:"error"`
+	Packages []struct {
+		Number  string `json:"number"`
+		Service string `json:"service"`
+		Events  []struct {
+			MS    int64  `json:"ms"`
+			Text  string `json:"text"`
+			Place string `json:"place"`
+		} `json:"events"`
+	} `json:"packages"`
+}
+
+type aliPage struct {
+	URL      string       `json:"url"`
+	Text     string       `json:"text"`
+	Cards    []string     `json:"cards"`
+	Orders   []aliOrderIn `json:"orders"`
+	Tracking []aliTrackIn `json:"tracking"`
+}
+
+// aliView is one order (or one package of it) and what importing it would do.
 type aliView struct {
 	track.AliOrder
 	CarrierName string `json:"carrier_name"`
-	Action      string `json:"action"` // add | update | same | skip
+	Action      string `json:"action"` // add | update | same
+	Tick        bool   `json:"tick"`   // offered ticked
 	Why         string `json:"why"`
+	// what the carrier says about a parcel not followed yet
+	Status      string `json:"status"`
+	StatusText  string `json:"status_text"`
+	StatusAt    string `json:"status_at"`
 	ParcelID    *int64 `json:"parcel_id"`
 	ParcelTitle string `json:"parcel_title"`
 	URL         string `json:"url"`
-	// shipped, and neither the page nor Parcels has its tracking number:
-	// the bookmarklet looks it up on the order's tracking page
-	WantsTracking bool   `json:"wants_tracking"`
-	TrackingURL   string `json:"tracking_url"`
+	// AliExpress has not been asked for this order's tracking number yet
+	WantsTracking bool `json:"wants_tracking"`
 }
 
-// handleAliRead reads the orders on an AliExpress page and says what would
-// happen to each; nothing is saved.
+// aliOrders turns what the browser sent into orders, one per package.
+func aliOrders(in aliPage) []track.AliOrder {
+	var base []track.AliOrder
+	at := map[string]int{}
+	add := func(o track.AliOrder) {
+		key := firstNonEmpty(o.Order, "#"+o.Number)
+		if key == "#" {
+			return
+		}
+		if i, ok := at[key]; ok {
+			base[i] = track.MergeAli(base[i], o)
+			return
+		}
+		at[key] = len(base)
+		base = append(base, o)
+	}
+	for _, d := range in.Orders {
+		d.Order = strings.TrimSpace(d.Order)
+		if !aliOrderNumber.MatchString(d.Order) {
+			continue
+		}
+		o := track.AliOrder{Order: d.Order, Title: strings.TrimSpace(firstN(d.Title, 400)), Store: strings.TrimSpace(firstN(d.Store, 200))}
+		if o.Title != "" && d.Items > 1 && d.Items < 1000 {
+			o.Title = fmt.Sprintf("%s + %d more", track.Clip(o.Title, 180), d.Items-1)
+		}
+		o.Price, o.Currency = track.Amount(firstN(d.Total, 200))
+		if c := cleanCurrency(d.Currency); c != "" && o.Price != nil {
+			o.Currency = c
+		}
+		if t := msTime(d.OrderedMS); !t.IsZero() {
+			o.OrderedOn = t.In(time.Local).Format("2006-01-02")
+		} else if day, err := time.Parse("2006-01-02", strings.TrimSpace(d.Day)); err == nil && !msTime(day.Add(12*time.Hour).UnixMilli()).IsZero() {
+			o.OrderedOn = day.Format("2006-01-02")
+		} else {
+			o.OrderedOn = track.ParseLooseDate(firstN(d.Date, 200))
+		}
+		if d.Card != "" {
+			// only the page's text was to be had: read what it shows
+			if c := track.AliOrdersFromText("", "", []string{firstN(d.Card, 20000)}); len(c) == 1 && (c[0].Order == "" || c[0].Order == o.Order) {
+				c[0].Order = o.Order
+				o = track.MergeAli(o, c[0])
+			}
+		}
+		add(o)
+	}
+	if len(base) == 0 {
+		for _, o := range track.AliOrdersFromText(in.Text, in.URL, in.Cards) {
+			add(o)
+		}
+	}
+	// the page of one order (its tracking page): the link names it
+	if id := track.AliOrderInURL(in.URL); id != "" && len(base) == 0 {
+		add(track.AliOrder{Order: id})
+	}
+	// what AliExpress answered about each order's packages
+	answers := map[string]aliTrackIn{}
+	for _, t := range in.Tracking {
+		t.Order = strings.TrimSpace(t.Order)
+		if aliOrderNumber.MatchString(t.Order) {
+			answers[t.Order] = t
+			if _, ok := at[t.Order]; !ok {
+				add(track.AliOrder{Order: t.Order})
+			}
+		}
+	}
+	var out []track.AliOrder
+	for _, o := range base {
+		t, asked := answers[o.Order]
+		if !asked || t.Error != "" {
+			out = append(out, o)
+			continue
+		}
+		o.Checked = true
+		var pk []track.AliOrder
+		seen := map[string]bool{}
+		for _, p := range t.Packages {
+			n := track.Normalize(p.Number)
+			if !track.ValidNumber(n) || n == o.Order || seen[n] || len(pk) >= 20 {
+				continue
+			}
+			seen[n] = true
+			one := o
+			one.Number, one.Carrier, one.Service = n, "cainiao", strings.TrimSpace(firstN(p.Service, 120))
+			one.Events = nil
+			for _, e := range p.Events {
+				t := msTime(e.MS)
+				text := strings.TrimSpace(firstN(e.Text, 300))
+				if t.IsZero() || text == "" || len(one.Events) >= 40 {
+					continue
+				}
+				one.Events = append(one.Events, track.AliEvent{At: t.UTC().Format(time.RFC3339), Text: text, Place: strings.TrimSpace(firstN(e.Place, 120))})
+			}
+			pk = append(pk, one)
+		}
+		if len(pk) == 0 {
+			if o.Number != "" {
+				o.Carrier = "cainiao"
+			}
+			out = append(out, o)
+			continue
+		}
+		for i := range pk {
+			if len(pk) > 1 {
+				pk[i].Package, pk[i].Packages = i+1, len(pk)
+			}
+			out = append(out, pk[i])
+		}
+	}
+	return out
+}
+
+// msTime is a moment given in milliseconds, zero when it is not a moment
+// an order could have: before 2010 or after tomorrow.
+func msTime(ms int64) time.Time {
+	if ms < 1262304000000 || ms > time.Now().Add(24*time.Hour).UnixMilli() {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
+}
+
+// handleAliRead says what importing the orders the browser sent would do;
+// nothing is saved.
 func (s *Server) handleAliRead(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	var in struct {
-		Text  string   `json:"text"`
-		URL   string   `json:"url"`
-		Cards []string `json:"cards"`
-	}
+	var in aliPage
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	in.Text = firstN(in.Text, 1<<20)
+	in.Text, in.URL = firstN(in.Text, 1<<20), firstN(in.URL, 2000)
 	if len(in.Cards) > 500 {
 		in.Cards = in.Cards[:500]
 	}
 	for i := range in.Cards {
 		in.Cards[i] = firstN(in.Cards[i], 20000)
 	}
-	orders := track.ReadAliExpress(in.Text, firstN(in.URL, 2000), in.Cards)
+	if len(in.Orders) > 500 {
+		in.Orders = in.Orders[:500]
+	}
+	if len(in.Tracking) > 500 {
+		in.Tracking = in.Tracking[:500]
+	}
+	orders := aliOrders(in)
+	st, _ := s.store.GetSettings(ctx, uid)
+	pl := s.newAliPlanner(ctx, uid, st, orders)
 	out := make([]aliView, 0, len(orders))
 	for _, o := range orders {
-		out = append(out, s.aliPlan(ctx, uid, o))
+		out = append(out, pl.plan(o))
 	}
-	// what arrived, so a page that gives nothing can be told apart: no text
-	// at all (the bookmarklet never ran on the orders page), text without
-	// order numbers, or order numbers Parcels could not read
-	seen := map[string]any{"chars": len(in.Text), "cards": len(in.Cards), "numbers": len(track.AliBareIDs(in.Text + "\n" + strings.Join(in.Cards, "\n"))), "page": ""}
+	// what arrived, so a page that gives nothing can be told apart: nothing
+	// at all, text without order numbers, or orders Parcels could not read
+	seen := map[string]any{"chars": len(in.Text), "cards": len(in.Cards), "data": len(in.Orders), "asked": len(in.Tracking),
+		"numbers": len(track.AliBareIDs(in.Text + "\n" + strings.Join(in.Cards, "\n"))), "page": ""}
 	if u, err := url.Parse(in.URL); err == nil && u.Host != "" {
 		seen["page"] = u.Host + u.Path
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"orders": out, "seen": seen})
+	writeJSON(w, http.StatusOK, map[string]any{"orders": out, "seen": seen, "follows": st.TrackCainiao || strings.TrimSpace(st.Track17Key) != ""})
 }
 
 // handleAliImport adds and updates the orders the person chose.
@@ -104,16 +274,21 @@ func (s *Server) handleAliImport(w http.ResponseWriter, r *http.Request) {
 		Skipped   int     `json:"skipped"`
 		Parcels   []int64 `json:"parcels"`
 	}{Parcels: []int64{}}
+	var orders []track.AliOrder
 	for _, o := range in.Orders {
 		o, ok := cleanAli(o)
 		if !ok {
 			res.Skipped++
 			continue
 		}
-		v := s.aliPlan(ctx, uid, o)
+		orders = append(orders, o)
+	}
+	pl := s.newAliPlanner(ctx, uid, st, orders)
+	for _, o := range orders {
+		v := pl.plan(o)
 		switch v.Action {
 		case "add":
-			p, err := s.aliAdd(ctx, uid, st, o)
+			p, err := s.aliAdd(ctx, uid, st, o, pl.carrier[o.Number])
 			if err != nil {
 				s.log.Debug("aliexpress: add", "order", o.Order, "err", err)
 				res.Skipped++
@@ -133,10 +308,8 @@ func (s *Server) handleAliImport(w http.ResponseWriter, r *http.Request) {
 				res.Unchanged++
 			}
 			res.Parcels = append(res.Parcels, p.ID)
-		case "same":
-			res.Unchanged++
 		default:
-			res.Skipped++
+			res.Unchanged++
 		}
 	}
 	if res.Added+res.Updated > 0 {
@@ -152,22 +325,16 @@ func cleanAli(o track.AliOrder) (track.AliOrder, bool) {
 	if o.Order != "" && !aliOrderNumber.MatchString(o.Order) {
 		return o, false
 	}
-	if o.Number != "" && !track.ValidNumber(o.Number) {
-		o.Number, o.Carrier = "", ""
+	if o.Number != "" && (!track.ValidNumber(o.Number) || o.Number == o.Order) {
+		o.Number = ""
 	}
 	if o.Order == "" && o.Number == "" {
 		return o, false
 	}
-	if o.Carrier != "" {
-		if _, ok := track.Lookup(o.Carrier); !ok {
-			o.Carrier = ""
-		}
-	}
-	if o.Number != "" && o.Carrier == "" {
-		o.Carrier = firstNonEmpty(track.Detect(o.Number), "cainiao")
-	}
-	if o.Status != "" && !track.ValidStatus(o.Status) {
-		o.Status = ""
+	// AliExpress's parcels travel with Cainiao, whatever the number looks like
+	o.Carrier = ""
+	if o.Number != "" {
+		o.Carrier = "cainiao"
 	}
 	if o.OrderedOn != "" && !validDate(o.OrderedOn) {
 		o.OrderedOn = ""
@@ -176,61 +343,178 @@ func cleanAli(o track.AliOrder) (track.AliOrder, bool) {
 		o.Price = nil
 	}
 	o.Currency = cleanCurrency(o.Currency)
-	o.Title = strings.TrimSpace(firstN(o.Title, 200))
-	o.Store = strings.TrimSpace(firstN(o.Store, 120))
-	o.State = strings.TrimSpace(firstN(o.State, 60))
+	o.Title = strings.TrimSpace(track.Clip(o.Title, 200))
+	o.Store = strings.TrimSpace(track.Clip(o.Store, 120))
+	o.Service = strings.TrimSpace(track.Clip(o.Service, 120))
+	if o.Packages < 2 || o.Packages > 20 || o.Package < 1 || o.Package > o.Packages {
+		o.Package, o.Packages = 0, 0
+	}
+	var evs []track.AliEvent
+	for _, e := range o.Events {
+		t := track.ParseTime(e.At)
+		e.Text, e.Place = strings.TrimSpace(track.Clip(e.Text, 300)), strings.TrimSpace(track.Clip(e.Place, 120))
+		if t.IsZero() || msTime(t.UnixMilli()).IsZero() || e.Text == "" || len(evs) >= 40 {
+			continue
+		}
+		e.At = t.UTC().Format(time.RFC3339)
+		evs = append(evs, e)
+	}
+	o.Events = evs
 	return o, true
 }
 
-// aliParcel is the parcel an order already is: by its order number, else
-// by its tracking number.
-func (s *Server) aliParcel(ctx context.Context, uid int64, o track.AliOrder) *store.Parcel {
-	if o.Order != "" {
-		if p, err := s.store.ParcelByOrder(ctx, uid, o.Order, false); err == nil {
-			return p
-		}
-	}
-	if o.Number != "" {
-		if p, err := s.store.ParcelByNumber(ctx, uid, o.Number); err == nil {
-			return p
-		}
-	}
-	return nil
+// aliPlanner works out what importing a set of orders would do: which
+// parcel each one already is, and what the carrier says about the new ones.
+type aliPlanner struct {
+	s       *Server
+	ctx     context.Context
+	uid     int64
+	st      store.Settings
+	numbers map[string]bool           // every tracking number in the set
+	claimed map[int64]bool            // parcels an order of the set already is
+	byOrder map[string][]store.Parcel // the person's parcels per order number
+	carrier map[string]*track.Result  // what the carrier says, per new tracking number
 }
 
-// aliPlan says what importing an order would do.
-func (s *Server) aliPlan(ctx context.Context, uid int64, o track.AliOrder) aliView {
-	v := aliView{AliOrder: o, CarrierName: track.Name(o.Carrier), URL: track.AliExpressURL(o.Order)}
-	if o.Carrier == "" {
-		v.CarrierName = ""
+func (s *Server) newAliPlanner(ctx context.Context, uid int64, st store.Settings, orders []track.AliOrder) *aliPlanner {
+	pl := &aliPlanner{s: s, ctx: ctx, uid: uid, st: st, numbers: map[string]bool{}, claimed: map[int64]bool{}, byOrder: map[string][]store.Parcel{}, carrier: map[string]*track.Result{}}
+	var ask []string
+	for _, o := range orders {
+		if o.Number == "" {
+			continue
+		}
+		pl.numbers[o.Number] = true
+		if _, err := s.store.ParcelByNumber(ctx, uid, o.Number); err != nil {
+			ask = append(ask, o.Number)
+		}
 	}
-	p := s.aliParcel(ctx, uid, o)
-	if o.Order != "" && o.Number == "" && !o.Closed && o.Status == track.StatusInTransit && (p == nil || p.TrackingNumber == "" && p.Active()) {
-		v.WantsTracking, v.TrackingURL = true, track.AliExpressTrackingURL(o.Order)
+	// the carrier's word on the parcels not followed yet: one that already
+	// arrived is offered as arrived, not as on its way
+	if st.TrackCainiao && s.cainiao != nil && len(ask) > 0 {
+		cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		got, err := s.cainiao.Get(cctx, ask)
+		cancel()
+		if err != nil {
+			s.log.Debug("aliexpress: asking the carrier", "err", err)
+		}
+		for n, r := range got {
+			if r != nil {
+				pl.carrier[n] = r
+			}
+		}
+	}
+	return pl
+}
+
+func (pl *aliPlanner) parcelsOf(order string) []store.Parcel {
+	if order == "" {
+		return nil
+	}
+	if ps, ok := pl.byOrder[order]; ok {
+		return ps
+	}
+	ps, _ := pl.s.store.ParcelsByOrder(pl.ctx, pl.uid, order)
+	pl.byOrder[order] = ps
+	return ps
+}
+
+// parcel is the parcel an order already is: the one with its tracking
+// number, else a parcel of its order that no other package of the set is
+// (first one still waiting for a number).
+func (pl *aliPlanner) parcel(o track.AliOrder) *store.Parcel {
+	if o.Number != "" {
+		if p, err := pl.s.store.ParcelByNumber(pl.ctx, pl.uid, o.Number); err == nil {
+			pl.claimed[p.ID] = true
+			return p
+		}
+	}
+	var other *store.Parcel
+	ps := pl.parcelsOf(o.Order)
+	for i := range ps {
+		p := &ps[i]
+		if pl.claimed[p.ID] || p.TrackingNumber != "" && pl.numbers[p.TrackingNumber] {
+			continue
+		}
+		if p.TrackingNumber == "" {
+			pl.claimed[p.ID] = true
+			return p
+		}
+		if other == nil {
+			other = p
+		}
+	}
+	if other != nil {
+		pl.claimed[other.ID] = true
+	}
+	return other
+}
+
+// plan says what importing an order would do.
+func (pl *aliPlanner) plan(o track.AliOrder) aliView {
+	v := aliView{AliOrder: o, URL: track.AliExpressURL(o.Order)}
+	if o.Number != "" {
+		v.CarrierName = firstNonEmpty(o.Service, track.Name("cainiao"))
+	}
+	p := pl.parcel(o)
+	if o.Order != "" && o.Number == "" && !o.Checked && (p == nil || p.TrackingNumber == "" && p.Active()) {
+		v.WantsTracking = true
 	}
 	if p != nil {
 		v.ParcelID, v.ParcelTitle = &p.ID, p.Title
 		cp := *p
-		if changes := s.aliChanges(ctx, uid, &cp, o); len(changes) > 0 {
-			v.Action, v.Why = "update", strings.Join(changes, ", ")
+		if changes := pl.s.aliChanges(pl.ctx, pl.uid, &cp, o); len(changes) > 0 {
+			v.Action, v.Tick, v.Why = "update", true, strings.Join(changes, ", ")
 		} else {
 			v.Action, v.Why = "same", "Already followed"
 		}
 		return v
 	}
+	v.Action = "add"
+	if o.Number == "" {
+		// no number: all that can be told is how long ago it was ordered
+		v.Tick = daysSince(o.OrderedOn) >= 0 && daysSince(o.OrderedOn) <= 30
+		v.Why = "No tracking number yet"
+		if !o.Checked {
+			v.Why = "No tracking number on this page"
+		}
+		return v
+	}
+	if r := pl.carrier[o.Number]; r != nil && r.Found {
+		v.Status, v.StatusText, v.StatusAt = r.Status, r.Text, r.At
+		if track.Final(r.Status) {
+			v.Why = map[string]string{track.StatusDelivered: "Already delivered", track.StatusReturned: "Sent back"}[r.Status]
+			if v.Why == "" {
+				v.Why = "Tracking ended"
+			}
+			return v
+		}
+		v.Tick, v.Why = true, "On its way"
+		return v
+	}
+	// the carrier knows nothing (or was not asked): a number with old news,
+	// or none on an old order, is a parcel that came long ago
+	last := time.Time{}
+	for _, e := range o.Events {
+		if t := track.ParseTime(e.At); t.After(last) {
+			last = t
+		}
+	}
 	switch {
-	case o.Closed:
-		v.Action, v.Why = "skip", "Closed or not paid"
-	case o.Status == track.StatusDelivered:
-		v.Action, v.Why = "skip", "Already finished"
-	case o.Number != "":
-		v.Action, v.Why = "add", "On its way"
-	case o.Status == track.StatusInTransit:
-		v.Action, v.Why = "add", "Shipped, no tracking number on this page"
+	case !last.IsZero() && time.Since(last) > 45*24*time.Hour, last.IsZero() && daysSince(o.OrderedOn) > 90:
+		v.Why = "No news for a long time"
 	default:
-		v.Action, v.Why = "add", "Not shipped yet"
+		v.Tick, v.Why = true, "Has a tracking number"
 	}
 	return v
+}
+
+// daysSince is how many days ago a YYYY-MM-DD day was, -1 when it is none.
+func daysSince(day string) int {
+	t, err := time.ParseInLocation("2006-01-02", day, time.Local)
+	if day == "" || err != nil {
+		return -1
+	}
+	return int(time.Since(t).Hours() / 24)
 }
 
 // aliChanges copies onto p what the order adds to it and says what that is
@@ -239,7 +523,7 @@ func (s *Server) aliChanges(ctx context.Context, uid int64, p *store.Parcel, o t
 	var out []string
 	if p.TrackingNumber == "" && o.Number != "" {
 		if other, err := s.store.ParcelByNumber(ctx, uid, o.Number); err != nil || other.ID == p.ID {
-			p.TrackingNumber, p.Carrier = o.Number, firstNonEmpty(o.Carrier, track.Detect(o.Number))
+			p.TrackingNumber, p.Carrier = o.Number, "cainiao"
 			p.ProviderRef, p.CheckError, p.NextCheckAt = "", "", ""
 			out = append(out, "tracking number "+o.Number)
 		}
@@ -254,7 +538,7 @@ func (s *Server) aliChanges(ctx context.Context, uid int64, p *store.Parcel, o t
 		p.Title = o.Title
 		out = append(out, "its name")
 	}
-	if p.Price == nil && o.Price != nil {
+	if p.Price == nil && o.Price != nil && o.Package <= 1 {
 		p.Price = o.Price
 		if o.Currency != "" {
 			p.Currency = o.Currency
@@ -264,43 +548,102 @@ func (s *Server) aliChanges(ctx context.Context, uid int64, p *store.Parcel, o t
 	if p.OrderedOn == "" && o.OrderedOn != "" {
 		p.OrderedOn = o.OrderedOn
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	switch {
-	case o.Status == track.StatusDelivered && p.Active() && p.Direction == "in":
-		p.Status, p.StatusText, p.StatusAt = track.StatusDelivered, "AliExpress: "+firstNonEmpty(o.State, "order completed"), now
-		if p.DeliveredAt == "" {
-			p.DeliveredAt = now
-		}
-		out = append(out, "delivered")
-	case o.Closed && p.Active() && p.TrackingNumber == "" && p.Status == track.StatusPending:
-		p.Archived = true
-		p.StatusText = "AliExpress: " + firstNonEmpty(o.State, "order closed")
-		out = append(out, "closed on AliExpress")
-	case o.Status == track.StatusInTransit && p.Status == track.StatusPending && p.Provider == "" && p.CheckedAt == "":
-		p.Status, p.StatusText, p.StatusAt = track.StatusInTransit, "AliExpress: "+firstNonEmpty(o.State, "shipped"), now
-		out = append(out, "shipped")
+	if s.aliNews(ctx, uid, p, o) {
+		out = append(out, "new steps")
 	}
 	return out
 }
 
-// aliAdd adds an order as a parcel.
-func (s *Server) aliAdd(ctx context.Context, uid int64, st store.Settings, o track.AliOrder) (*store.Parcel, error) {
+// aliNews reports whether AliExpress shows steps newer than the parcel's
+// latest, for a parcel no carrier has told anything about.
+func (s *Server) aliNews(ctx context.Context, uid int64, p *store.Parcel, o track.AliOrder) bool {
+	if len(o.Events) == 0 || !p.Active() || s.carrierSpoke(ctx, uid, p.ID) {
+		return false
+	}
+	cur := track.ParseTime(p.StatusAt)
+	for _, e := range o.Events {
+		if track.ParseTime(e.At).After(cur) {
+			return true
+		}
+	}
+	return false
+}
+
+// carrierSpoke reports whether a tracking service has given the parcel a step.
+func (s *Server) carrierSpoke(ctx context.Context, uid, id int64) bool {
+	evs, _ := s.store.ListEvents(ctx, uid, id)
+	for _, e := range evs {
+		if e.Source == "cainiao" || e.Source == "17track" {
+			return true
+		}
+	}
+	return false
+}
+
+// aliSteps adds AliExpress's own steps to a parcel no carrier has told
+// anything about, so its journey is not empty; nobody is notified.
+func (s *Server) aliSteps(ctx context.Context, uid int64, p *store.Parcel, o track.AliOrder) bool {
+	if len(o.Events) == 0 || s.carrierSpoke(ctx, uid, p.ID) {
+		return false
+	}
+	evs := make([]track.Event, 0, len(o.Events))
+	var latest track.Event
+	for _, e := range o.Events {
+		ev := track.Event{At: e.At, Status: track.StatusInTransit, Description: e.Text, Location: e.Place}
+		evs = append(evs, ev)
+		if latest.At == "" || track.ParseTime(ev.At).After(track.ParseTime(latest.At)) {
+			latest = ev
+		}
+	}
+	fresh, err := s.addEvents(ctx, uid, p, "aliexpress", evs)
+	if err != nil || len(fresh) == 0 {
+		return false
+	}
+	if p.Active() && s.takeLatest(p, latest) {
+		_ = s.store.UpdateParcel(ctx, uid, p)
+	}
+	return true
+}
+
+// aliAdd adds an order as a parcel. arrived is the carrier's word on it
+// when it has one: a parcel that already came is added as arrived, with
+// its journey, and nobody is told it "was delivered" months late.
+func (s *Server) aliAdd(ctx context.Context, uid int64, st store.Settings, o track.AliOrder, said *track.Result) (*store.Parcel, error) {
 	p := store.Parcel{Title: o.Title, TrackingNumber: o.Number, Carrier: o.Carrier, Direction: "in", Shop: aliShop, OrderNumber: o.Order, OrderedOn: o.OrderedOn,
 		Price: o.Price, Currency: firstNonEmpty(o.Currency, st.Currency), Status: track.StatusPending, Source: "aliexpress", ExternalID: o.Order}
 	if p.Title == "" {
 		p.Title = "Order from " + aliShop
 	}
-	if o.Store != "" {
-		p.Notes = "AliExpress store: " + o.Store
+	if o.Packages > 1 {
+		p.Title = fmt.Sprintf("%s (package %d of %d)", p.Title, o.Package, o.Packages)
 	}
+	// an order's price is counted once, on its first package
+	if o.Package > 1 {
+		p.Price = nil
+	}
+	if o.Order != "" {
+		if _, err := s.store.ParcelByExternal(ctx, uid, "aliexpress", o.Order); err == nil {
+			p.ExternalID = o.Order + "/" + firstNonEmpty(o.Number, fmt.Sprint(time.Now().UnixNano()))
+		}
+	}
+	var notes []string
+	if o.Store != "" {
+		notes = append(notes, "AliExpress store: "+o.Store)
+	}
+	if o.Service != "" {
+		notes = append(notes, "Shipped with: "+o.Service)
+	}
+	p.Notes = strings.Join(notes, "\n")
 	now := time.Now().UTC().Format(time.RFC3339)
+	final := said != nil && said.Found && track.Final(said.Status)
 	switch {
-	case o.Number != "":
-		// the tracking service says where it is
-	case o.Status == track.StatusInTransit:
-		p.Status, p.StatusText, p.StatusAt = track.StatusInTransit, "AliExpress: "+firstNonEmpty(o.State, "shipped")+" — no tracking number yet", now
-	default:
-		p.StatusText, p.StatusAt = "AliExpress: "+firstNonEmpty(o.State, "not shipped yet")+" — waiting for a tracking number", now
+	case final:
+		p.Status, p.StatusText, p.Location, p.StatusAt = said.Status, said.Text, said.Location, firstNonEmpty(said.At, now)
+		if said.Status == track.StatusDelivered {
+			p.DeliveredAt = p.StatusAt
+		}
+	case o.Number == "":
+		p.StatusText, p.StatusAt = "AliExpress has no tracking number for it yet", now
 	}
 	created, err := s.createParcel(ctx, uid, &p, st)
 	if errors.Is(err, store.ErrConflict) && p.TrackingNumber != "" {
@@ -311,17 +654,22 @@ func (s *Server) aliAdd(ctx context.Context, uid int64, st store.Settings, o tra
 	if err != nil {
 		return nil, err
 	}
-	at := now
 	if o.OrderedOn != "" {
+		// AliExpress gives the day, not the hour: noon keeps it on that day everywhere
 		if t, err := time.ParseInLocation("2006-01-02", o.OrderedOn, time.Local); err == nil {
-			at = t.Add(12 * time.Hour).UTC().Format(time.RFC3339)
+			desc := "Ordered on AliExpress"
+			if o.Order != "" {
+				desc = fmt.Sprintf("Ordered on AliExpress (order %s)", o.Order)
+			}
+			_, _ = s.addEvents(ctx, uid, created, "aliexpress", []track.Event{{At: t.Add(12 * time.Hour).UTC().Format(time.RFC3339), Status: track.StatusPending, Description: desc}})
 		}
 	}
-	desc := "Ordered on AliExpress"
-	if o.Order != "" {
-		desc = fmt.Sprintf("Ordered on AliExpress (order %s)", o.Order)
+	switch {
+	case final:
+		_, _ = s.addEvents(ctx, uid, created, "cainiao", said.Events)
+	case said == nil || !said.Found:
+		s.aliSteps(ctx, uid, created, o)
 	}
-	_, _ = s.addEvents(ctx, uid, created, "aliexpress", []track.Event{{At: at, Status: track.StatusPending, Description: desc}})
 	return created, nil
 }
 
@@ -337,10 +685,7 @@ func (s *Server) aliUpdate(ctx context.Context, uid int64, st store.Settings, p 
 		s.log.Debug("aliexpress: update", "parcel", p.ID, "err", err)
 		return false
 	}
-	if p.Status != before.Status {
-		_, _ = s.addEvents(ctx, uid, p, "aliexpress", []track.Event{{At: p.StatusAt, Status: p.Status, Description: p.StatusText}})
-		s.afterStatus(ctx, uid, before, p, "aliexpress")
-	}
+	s.aliSteps(ctx, uid, p, o)
 	if p.TrackingNumber != before.TrackingNumber && p.Provider != "" {
 		s.checkSoon(uid, p.ID)
 	}

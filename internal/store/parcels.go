@@ -221,6 +221,28 @@ func (s *Store) ParcelByOrder(ctx context.Context, uid int64, order string, noNu
 	return scanParcel(s.DB.QueryRowContext(ctx, q+` ORDER BY id LIMIT 1`, uid, order))
 }
 
+// ParcelsByOrder are the person's parcels of one order, oldest first: an
+// order comes in several packages now and then.
+func (s *Store) ParcelsByOrder(ctx context.Context, uid int64, order string) ([]Parcel, error) {
+	if order == "" {
+		return nil, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+parcelCols+` FROM parcels WHERE user_id = ? AND order_number = ? ORDER BY id`, uid, order)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Parcel
+	for rows.Next() {
+		p, err := scanParcel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
 // ParcelByExternal finds a parcel another app (or an import) created with this id.
 func (s *Store) ParcelByExternal(ctx context.Context, uid int64, source, ext string) (*Parcel, error) {
 	return scanParcel(s.DB.QueryRowContext(ctx, `SELECT `+parcelCols+` FROM parcels WHERE user_id = ? AND source = ? AND external_id = ? AND external_id != ''`, uid, source, ext))
