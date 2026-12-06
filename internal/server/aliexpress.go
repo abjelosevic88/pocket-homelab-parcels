@@ -185,7 +185,11 @@ func aliOrders(in aliPage) []track.AliOrder {
 			seen[n] = true
 			one := o
 			one.Number, one.Carrier, one.Service = n, "cainiao", strings.TrimSpace(firstN(p.Service, 120))
-			if o.State == "" && track.AliPackageDelivered(p.Codes) {
+			switch {
+			case o.State == "ended":
+				// an order that is over and was shipped: it came
+				one.State = "completed"
+			case o.State == "" && track.AliPackageDelivered(p.Codes):
 				one.State = "delivered"
 			}
 			one.Events = nil
@@ -350,7 +354,7 @@ func cleanAli(o track.AliOrder) (track.AliOrder, bool) {
 	if o.Number != "" {
 		o.Carrier = "cainiao"
 	}
-	if o.State != "completed" && o.State != "cancelled" && o.State != "delivered" {
+	if o.State != "completed" && o.State != "cancelled" && o.State != "delivered" && o.State != "ended" {
 		o.State = ""
 	}
 	if o.OrderedOn != "" && !validDate(o.OrderedOn) {
@@ -497,6 +501,13 @@ func (pl *aliPlanner) plan(o track.AliOrder) aliView {
 	case "cancelled":
 		v.Why = "Cancelled on AliExpress"
 		return v
+	case "ended":
+		if o.Number == "" {
+			v.Why = "Order closed on AliExpress"
+			return v
+		}
+		v.Why = "Completed on AliExpress"
+		return v
 	}
 	if o.Number == "" {
 		// no number: all that can be told is how long ago it was ordered
@@ -588,8 +599,17 @@ func (s *Server) aliChanges(ctx context.Context, uid int64, p *store.Parcel, o t
 	}
 	// AliExpress says the order is done: the parcel arrived. Its own codes
 	// say so, not words; nobody is told it "was delivered" months late.
-	if (o.State == "completed" || o.State == "delivered") && p.Active() {
-		p.Status, p.StatusText = track.StatusDelivered, aliDoneText[o.State]
+	state := o.State
+	if state == "ended" && p.TrackingNumber != "" {
+		state = "completed"
+	}
+	if (state == "cancelled" || state == "ended") && p.Active() && !p.Archived {
+		// over without ever being shipped: out of the list, kept in the archive
+		p.Archived, p.StatusText = true, "Order closed on AliExpress"
+		out = append(out, "closes it: the order ended on AliExpress without a tracking number")
+	}
+	if (state == "completed" || state == "delivered") && p.Active() {
+		p.Status, p.StatusText = track.StatusDelivered, aliDoneText[state]
 		p.StatusAt = firstNonEmpty(aliLatest(o), p.StatusAt, time.Now().UTC().Format(time.RFC3339))
 		p.DeliveredAt = p.StatusAt
 		p.ExpectedOn, p.ExpectedUntil = "", ""
@@ -680,7 +700,13 @@ func (s *Server) aliAdd(ctx context.Context, uid int64, st store.Settings, o tra
 	p.Notes = strings.Join(notes, "\n")
 	now := time.Now().UTC().Format(time.RFC3339)
 	final := said != nil && said.Found && track.Final(said.Status)
+	if o.State == "ended" && o.Number != "" {
+		o.State = "completed"
+	}
 	done := !final && (o.State == "completed" || o.State == "delivered")
+	if o.State == "cancelled" || o.State == "ended" {
+		p.Archived, p.StatusText = true, "Order closed on AliExpress"
+	}
 	switch {
 	case final:
 		p.Status, p.StatusText, p.Location, p.StatusAt = said.Status, said.Text, said.Location, firstNonEmpty(said.At, now)

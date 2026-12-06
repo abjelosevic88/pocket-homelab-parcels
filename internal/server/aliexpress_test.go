@@ -266,6 +266,10 @@ func TestAliExpressDone(t *testing.T) {
 			{"order_number": "3075189641536097", "title": "Package says signed", "ordered_ms": ms(20)},
 			{"order_number": "3072816127586097", "title": "Cancelled", "ordered_ms": ms(20), "codes": []string{"IN_CANCEL"}},
 			{"order_number": "3078307379366097", "title": "On its way", "ordered_ms": ms(10), "codes": []string{"WAIT_BUYER_ACCEPT_GOODS", "TRACKING"}},
+			// as the real orders page gives it: buttons' codes, the status a number
+			{"order_number": "3071111111111097", "title": "Over, shipped", "ordered_ms": ms(60), "codes": []string{"REPURCHASE", "DELETE", "ORDER_STATUS_8"}},
+			{"order_number": "3071111111112097", "title": "Over, never shipped", "ordered_ms": ms(60), "codes": []string{"REPURCHASE", "DELETE"}},
+			{"order_number": "3071111111113097", "title": "Awaiting delivery", "ordered_ms": ms(8), "codes": []string{"TRACKING", "CONFIRM_GOODS"}},
 		},
 		"tracking": []map[string]any{
 			{"order_number": "3075898066656097", "packages": pkg("UW930064755KG")},
@@ -273,6 +277,9 @@ func TestAliExpressDone(t *testing.T) {
 			{"order_number": "3075189641536097", "packages": pkg("UW930002248KG", "SIGN")},
 			{"order_number": "3072816127586097", "packages": []any{}},
 			{"order_number": "3078307379366097", "packages": pkg("UO255652395DO", "LH_ARRIVE")},
+			{"order_number": "3071111111111097", "packages": pkg("LV901133189KG")},
+			{"order_number": "3071111111112097", "packages": []any{}},
+			{"order_number": "3071111111113097", "packages": pkg("LP00712345678901")},
 		},
 	}
 	read := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page)
@@ -286,6 +293,9 @@ func TestAliExpressDone(t *testing.T) {
 		"3075189641536097": {false, "Already delivered"},
 		"3072816127586097": {false, "Cancelled on AliExpress"},
 		"3078307379366097": {true, "On its way"},
+		"3071111111111097": {false, "Completed on AliExpress"},
+		"3071111111112097": {false, "Order closed on AliExpress"},
+		"3071111111113097": {true, "Has a tracking number"},
 	}
 	for order, w := range want {
 		if m := rows[order]; m == nil || m["tick"] != w.tick || m["why"] != w.why {
@@ -321,5 +331,52 @@ func TestAliExpressDone(t *testing.T) {
 	a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": []any{m}})
 	if p, _ := a.st.ParcelByOrder(ctx, uid, "3078307379366097", false); p == nil || p.Status != track.StatusDelivered || p.StatusText != "Completed on AliExpress" {
 		t.Errorf("after update = %+v", p)
+	}
+}
+
+// Parcels already followed when their orders end on AliExpress: the one
+// that was shipped arrived, the one never shipped leaves the list.
+func TestAliExpressEndedLater(t *testing.T) {
+	a := newApp(t, nil)
+	ctx := context.Background()
+	uid := a.ids["Alice"]
+	a.s.cainiao = &fakeCainiao{res: map[string]*track.Result{}}
+	ms := time.Now().AddDate(0, 0, -20).UnixMilli()
+	orders := []map[string]any{
+		{"order_number": "3072222222221097", "title": "Shipped", "ordered_ms": ms, "codes": []string{"TRACKING", "CONFIRM_GOODS"}},
+		{"order_number": "3072222222222097", "title": "Not shipped", "ordered_ms": ms, "codes": []string{"MODIFY_ADDRESS"}},
+	}
+	page := map[string]any{"orders": orders, "tracking": []map[string]any{
+		{"order_number": "3072222222221097", "packages": []map[string]any{{"number": "LV901133189KG"}}},
+		{"order_number": "3072222222222097", "packages": []any{}},
+	}}
+	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page))}); num(res, "added") != 2 {
+		t.Fatalf("first import = %v", res)
+	}
+	// both orders are over now; the page asks nothing more of AliExpress
+	orders[0]["codes"], orders[1]["codes"] = []string{"REPURCHASE", "DELETE"}, []string{"REPURCHASE", "DELETE"}
+	delete(page, "tracking")
+	read := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page)
+	rows := aliRows(t, read)
+	if m := rows["3072222222221097"]; m["action"] != "update" || m["tick"] != true || m["why"] != "marks it arrived" {
+		t.Errorf("shipped = %v", m)
+	}
+	if m := rows["3072222222222097"]; m["action"] != "update" || m["tick"] != true || m["why"] != "closes it: the order ended on AliExpress without a tracking number" {
+		t.Errorf("not shipped = %v", m)
+	}
+	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(read)}); num(res, "updated") != 2 {
+		t.Fatalf("second import = %v", res)
+	}
+	if p, _ := a.st.ParcelByOrder(ctx, uid, "3072222222221097", false); p == nil || p.Status != track.StatusDelivered || p.Archived {
+		t.Errorf("shipped after = %+v", p)
+	}
+	if p, _ := a.st.ParcelByOrder(ctx, uid, "3072222222222097", true); p == nil || !p.Archived || p.Status == track.StatusDelivered {
+		t.Errorf("not shipped after = %+v", p)
+	}
+	// and reading once more changes nothing
+	for k, m := range aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page)) {
+		if m["action"] != "same" {
+			t.Errorf("third read %s = %v", k, m)
+		}
 	}
 }

@@ -471,8 +471,13 @@ var (
 	aliCancelled = map[string]bool{"IN_CANCEL": true, "CANCELLED": true, "CANCELED": true, "TRADE_CLOSED": true, "ORDER_CLOSED": true, "TRADE_CANCELLED": true}
 )
 
-// AliOrderState reads an order's codes: "completed", "cancelled" or "".
+// AliOrderState reads an order's codes: "completed", "cancelled", "ended"
+// or "". Besides status codes, the orders page gives each order's buttons
+// as codes, and those follow its state: CONFIRM_GOODS while the buyer is
+// still to confirm the parcel came, DELETE once the order is over (AliExpress
+// lets an order be deleted only then), delivered or cancelled.
 func AliOrderState(codes []string) string {
+	has := map[string]bool{}
 	for _, c := range codes {
 		c = strings.ToUpper(strings.TrimSpace(c))
 		switch {
@@ -481,6 +486,10 @@ func AliOrderState(codes []string) string {
 		case aliCancelled[c]:
 			return "cancelled"
 		}
+		has[c] = true
+	}
+	if has["DELETE"] && !has["CONFIRM_GOODS"] {
+		return "ended"
 	}
 	return ""
 }

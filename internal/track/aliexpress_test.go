@@ -206,7 +206,9 @@ func TestCainiaoHandedOver(t *testing.T) {
 }
 
 func TestAliCodes(t *testing.T) {
-	for codes, want := range map[string]string{"FINISH": "completed", "TRACKING,CONFIRM_GOODS,WAIT_BUYER_ACCEPT_GOODS": "", "IN_CANCEL": "cancelled", "": ""} {
+	for codes, want := range map[string]string{"FINISH": "completed", "TRACKING,CONFIRM_GOODS,WAIT_BUYER_ACCEPT_GOODS": "", "IN_CANCEL": "cancelled", "": "",
+		// the buttons' codes, as the orders page of December 2026 gives them
+		"REPURCHASE,DELETE": "ended", "TRACKING,CONFIRM_GOODS": "", "MODIFY_ADDRESS,ORDER_STATUS_2": "", "DELETE,CONFIRM_GOODS": ""} {
 		if got := AliOrderState(strings.Split(codes, ",")); got != want {
 			t.Errorf("%s = %q, want %q", codes, got, want)
 		}

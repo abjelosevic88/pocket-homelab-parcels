@@ -147,7 +147,7 @@ function codesIn(v, path, out, seen, depth) {
   })
   return out
 }
-var diagCodes = {}
+var diagCodes = {}, diagStatuses = {}
 
 // ---- 1. the orders the page holds ----
 
@@ -162,6 +162,15 @@ function fromData(d, src) {
   var lines = d.orderLines.filter(isObj)
   var buttons = Array.isArray(d.buttons) ? d.buttons.map(function (b) { return isObj(b) ? str(b.type) : '' }).filter(Boolean) : []
   var codes = codesIn(d, '', [], diagCodes, 0)
+  // the order's status as a number (utParams.args.orderStatus): sent as a
+  // code, and listed in the report with the buttons it comes with, so what
+  // each number means can be learnt
+  var num = isObj(d.utParams) && isObj(d.utParams.args) ? d.utParams.args.orderStatus : undefined
+  if (typeof num === 'number' || /^\d{1,4}$/.test(str(num))) {
+    codes.push('ORDER_STATUS_' + num)
+    var seenWith = diagStatuses[num] || (diagStatuses[num] = [])
+    buttons.forEach(function (b) { if (seenWith.indexOf(b) < 0) seenWith.push(b) })
+  }
   return {
     order_number: str(d.orderId), title: plain(lines[0] && lines[0].itemTitle), items: lines.length, store: plain(d.storeName),
     total: plain(d.totalPriceText), currency: str(d.currencyCode), date: plain(d.orderDateText), day: dayOf(d.orderDateText), ordered_ms: momentIn(d), buttons: buttons, codes: codes.slice(0, 60), src: src,
@@ -321,7 +330,7 @@ function shape(v, depth, key) {
 function mtop(api, data) {
   return new Promise(function (resolve, reject) {
     // AliExpress's helper has its own time limit; this one is for when it never answers at all
-    setTimeout(function () { reject({ ret: ['no answer in 25 seconds'] }) }, 25000)
+    setTimeout(function () { reject({ ret: ['no answer in 20 seconds'] }) }, 20000)
     try {
       W.lib.mtop.request({ api: api, type: 'GET', v: '1.0', needLogin: true, timeout: 15000, dataType: 'originaljsonp', data: data }).then(resolve, reject)
     } catch (e) { reject(e) }
@@ -489,6 +498,7 @@ ordersInFirstAnswer(diag, function (first) {
   var named = ORDER_LINK.exec(location.search)
   if (named && at[named[1]] === undefined && !data) orders.unshift({ order_number: named[1], title: '', src: 'page address' })
   diag.codes = diagCodes
+  diag.statuses = diagStatuses
   diag.found = { page_data: tree.length, first_answer: first.length, page_text: shown.length }
   var d = { kind: 'pocket-parcels-orders', v: 3, url: location.href, orders: orders.slice(0, 500), diag: diag }
   // nothing found: send the page's words, so Parcels can say what it got

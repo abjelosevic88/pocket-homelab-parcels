@@ -104,7 +104,7 @@ export default function AliExpressImport() {
     if (why) setTrouble(why)
     read({ ...page, tracking: got })
   }
-  const arm = () => { window.clearTimeout(watch.current); watch.current = window.setTimeout(() => finish('no answer from the AliExpress tab'), 60000) }
+  const arm = () => { window.clearTimeout(watch.current); watch.current = window.setTimeout(() => finish('no answer from the AliExpress tab'), 150000) }
 
   // the AliExpress tab talks to this page by message
   useEffect(() => {
@@ -206,7 +206,7 @@ export default function AliExpressImport() {
                   <span className="muted small ellipsis">{[o.store, o.order_number && `Order ${o.order_number}`, o.ordered_on && fmtDate(o.ordered_on), o.price != null && o.package <= 1 && money(o.price, o.currency || 'USD')].filter(Boolean).join(' · ')}</span>
                   <span className="small ellipsis find-meta">
                     <span className={`badge ${o.action === 'add' ? (o.tick ? 'accent' : '') : o.action === 'update' ? 'ok' : ''}`}>{o.action === 'add' ? 'New' : o.action === 'update' ? 'Update' : 'Here'}</span>
-                    <span className="muted"> {o.action === 'update' ? (o.why.startsWith('marks') ? 'M' + o.why.slice(1) : `Adds ${o.why}`) : o.why}{says ? ` · ${says}` : ''}</span>
+                    <span className="muted"> {o.action === 'update' ? (/^(marks|closes)/.test(o.why) ? o.why.charAt(0).toUpperCase() + o.why.slice(1) : `Adds ${o.why}`) : o.why}{says ? ` · ${says}` : ''}</span>
                     {o.tracking_number && <span className="mono"> · {spacedNumber(o.tracking_number)}</span>}
                     {o.service && <span className="muted"> · {o.service}</span>}
                   </span>
