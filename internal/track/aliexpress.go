@@ -63,10 +63,10 @@ var aliStates = []struct {
 	closed bool
 }{
 	{[]string{"awaiting payment", "to pay", "unpaid", "payment pending", "en attente de paiement", "à payer", "warten auf zahlung", "zahlung ausstehend", "pendiente de pago", "esperando pago", "in attesa di pagamento", "aguardando pagamento", "wacht op betaling", "oczekuje na płatność", "ожидает оплаты", "čeka uplatu"}, "", true},
-	{[]string{"closed", "cancelled", "canceled", "order closed", "fermée", "fermé", "annulée", "annulé", "geschlossen", "storniert", "abgebrochen", "cerrado", "cancelado", "chiuso", "annullato", "fechado", "gesloten", "geannuleerd", "zamknięte", "anulowane", "закрыт", "отменён", "отменен", "zatvoreno", "otkazano"}, "", true},
-	{[]string{"awaiting delivery", "to receive", "shipped", "in transit", "awaiting receipt", "en attente de livraison", "en attente de réception", "expédié", "expédiée", "en cours de livraison", "warten auf lieferung", "versendet", "versandt", "unterwegs", "esperando entrega", "pendiente de recibir", "enviado", "en camino", "in attesa di consegna", "spedito", "aguardando entrega", "a caminho", "verzonden", "wacht op levering", "wysłane", "oczekuje na dostawę", "отправлен", "ожидает получения", "poslano", "čeka isporuku"}, StatusInTransit, false},
-	{[]string{"awaiting shipment", "to ship", "processing", "awaiting dispatch", "not shipped", "en attente d'expédition", "en attente d’expédition", "à expédier", "en cours de traitement", "warten auf versand", "versand ausstehend", "in bearbeitung", "pendiente de envío", "esperando envío", "in attesa di spedizione", "in elaborazione", "aguardando envio", "wacht op verzending", "oczekuje na wysyłkę", "ожидает отправки", "čeka slanje"}, StatusPending, false},
-	{[]string{"completed", "finished", "delivered", "order completed", "terminée", "terminé", "livré", "livrée", "abgeschlossen", "zugestellt", "erledigt", "completado", "finalizado", "entregado", "completato", "consegnato", "concluído", "entregue", "voltooid", "bezorgd", "zakończone", "dostarczone", "завершен", "доставлен", "završeno", "isporučeno"}, StatusDelivered, false},
+	{[]string{"closed", "cancelled", "canceled", "order closed", "order cancelled", "fermée", "fermé", "annulée", "annulé", "commande fermée", "commande annulée", "geschlossen", "storniert", "abgebrochen", "cerrado", "cancelado", "chiuso", "annullato", "fechado", "gesloten", "geannuleerd", "zamknięte", "anulowane", "закрыт", "отменён", "отменен", "zatvoreno", "otkazano"}, "", true},
+	{[]string{"awaiting delivery", "to receive", "à recevoir", "en attente de la livraison", "en transit", "commande expédiée", "shipped", "in transit", "awaiting receipt", "en attente de livraison", "en attente de réception", "expédié", "expédiée", "en cours de livraison", "warten auf lieferung", "versendet", "versandt", "unterwegs", "esperando entrega", "pendiente de recibir", "enviado", "en camino", "in attesa di consegna", "spedito", "aguardando entrega", "a caminho", "verzonden", "wacht op levering", "wysłane", "oczekuje na dostawę", "отправлен", "ожидает получения", "poslano", "čeka isporuku"}, StatusInTransit, false},
+	{[]string{"awaiting shipment", "to ship", "processing", "en traitement", "en préparation", "à envoyer", "en attente d'envoi", "en attente d’envoi", "awaiting dispatch", "not shipped", "en attente d'expédition", "en attente d’expédition", "à expédier", "en cours de traitement", "warten auf versand", "versand ausstehend", "in bearbeitung", "pendiente de envío", "esperando envío", "in attesa di spedizione", "in elaborazione", "aguardando envio", "wacht op verzending", "oczekuje na wysyłkę", "ожидает отправки", "čeka slanje"}, StatusPending, false},
+	{[]string{"completed", "finished", "delivered", "order completed", "order finished", "terminée", "terminé", "complétée", "complété", "commande terminée", "commande complétée", "commande livrée", "livraison effectuée", "reçue", "reçu", "finalisée", "livré", "livrée", "abgeschlossen", "zugestellt", "erledigt", "completado", "finalizado", "entregado", "completato", "consegnato", "concluído", "entregue", "voltooid", "bezorgd", "zakończone", "dostarczone", "завершен", "доставлен", "završeno", "isporučeno"}, StatusDelivered, false},
 }
 
 // aliNoise are the buttons and labels on an order card that are never the
@@ -382,7 +382,7 @@ func aliTitle(lines []string, o AliOrder) string {
 		low := strings.ToLower(s)
 		switch {
 		case len(s) < 6, aliNoise.MatchString(s), aliStateOf(s) != nil && len(s) < 60, aliOrderLabel.MatchString(s), aliDateLabel.MatchString(s),
-			aliTotalLabel.MatchString(s), aliStoreLabel.MatchString(s), s == o.Store, strings.HasPrefix(low, "http"), strings.Contains(low, "tracking"),
+			aliTotalLabel.MatchString(s), aliStoreLabel.MatchString(s), s == o.Store, o.Store != "" && strings.TrimSpace(aliChoice.ReplaceAllString(strings.TrimRight(s, " >›»"), "")) == o.Store, strings.HasPrefix(low, "http"), strings.Contains(low, "tracking"),
 			o.Number != "" && strings.Contains(strings.ToUpper(s), o.Number), o.Order != "" && strings.Contains(s, o.Order):
 			continue
 		}
@@ -518,6 +518,15 @@ func ParseLooseDate(s string) string {
 		return mk(atoi(m[3]), mo, d)
 	}
 	return ""
+}
+
+// AliExpressTrackingURL is the order's tracking page on AliExpress, where
+// its tracking number is.
+func AliExpressTrackingURL(order string) string {
+	if order == "" {
+		return ""
+	}
+	return "https://www.aliexpress.com/p/tracking/index.html?_addShare=no&_login=yes&tradeOrderId=" + url.QueryEscape(order)
 }
 
 // AliExpressURL is the order's page on AliExpress.

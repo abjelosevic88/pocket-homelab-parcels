@@ -264,3 +264,32 @@ func TestReadAliExpressLive2026(t *testing.T) {
 		t.Errorf("completed: %+v", c)
 	}
 }
+
+// The bookmarklet sends the orders page's boxes, then the tracking pages it
+// read for the shipped ones (text and address): the order gets its number.
+func TestReadAliExpressCardsWithTrackingPages(t *testing.T) {
+	cards := []string{
+		"Awaiting delivery\nDate: Nov 15, 2026\nRef. Number: 3077643681796097Copy\nDetails\nChoice | Shop1104699029 Store\nGuitar Luthier Tools Kit\nUS $30.64\nx1\nTotal:US $30.64\nhttps://www.aliexpress.com/p/order/detail.html?orderId=3077643681796097",
+		"Completed\nDate: Aug 14, 2026\nRef. Number: 3075898066656097Copy\nDetails\nSome Store\nCable\nUS $2.00",
+		// the tracking page, one line per piece of text
+		"Track your order\nShipped\nAliExpress Selection Standard\nTracking number\nLP00712345678901\nCopy\nDec 1, 2026 10:22\nDeparted from country of origin\nhttps://www.aliexpress.com/p/tracking/index.html?_addShare=no&_login=yes&tradeOrderId=3077643681796097",
+	}
+	got := ReadAliExpress("", "https://www.aliexpress.com/p/order/index.html", cards)
+	if len(got) != 2 {
+		t.Fatalf("want 2, got %+v", got)
+	}
+	if got[0].Order != "3077643681796097" || got[0].Number != "LP00712345678901" || got[0].Title != "Guitar Luthier Tools Kit" || got[0].State != "Awaiting delivery" {
+		t.Errorf("tracked: %+v", got[0])
+	}
+	if got[1].Status != StatusDelivered {
+		t.Errorf("completed: %+v", got[1])
+	}
+}
+
+func TestAliStatesFrench(t *testing.T) {
+	for line, want := range map[string]string{"Commande terminée": StatusDelivered, "Complétée": StatusDelivered, "En attente de livraison": StatusInTransit, "En cours de traitement": StatusPending} {
+		if st := aliStateOf(line); st == nil || st.status != want {
+			t.Errorf("%q: got %+v", line, st)
+		}
+	}
+}

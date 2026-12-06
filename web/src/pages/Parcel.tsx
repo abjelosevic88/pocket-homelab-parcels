@@ -126,8 +126,8 @@ function Timeline({ p, onChanged }: { p: Parcel; onChanged: () => void }) {
               <div className="grow">
                 <div className="tl-text">{e.description}</div>
                 <div className="muted small tl-meta">
-                  <span>{fmtISOTime(e.at)}</span>
-                  {e.location && <span>· {e.location}</span>}
+                  {e.source !== 'aliexpress' && <span>{fmtISOTime(e.at)}</span>}
+                  {e.location && <span>{e.source !== 'aliexpress' && '· '}{e.location}</span>}
                   <span className={`src-chip src-${e.source}`}>{sourceName(e.source)}</span>
                   {e.status !== 'in_transit' && <span>· {STATUS[e.status]?.label}</span>}
                 </div>

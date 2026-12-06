@@ -417,3 +417,4 @@ label.list-row.is-quiet { cursor: default; }
 .import-tile:hover { text-decoration: none; }
 .page-back { display: inline-flex; align-items: center; gap: 2px; margin-bottom: 4px; text-decoration: none; }
 .page-back:hover { color: var(--text); text-decoration: none; }
+.ali-report { padding: 10px 16px; border-top: 1px solid var(--border); }

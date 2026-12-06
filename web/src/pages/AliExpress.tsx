@@ -14,7 +14,7 @@ import { Icon } from '../components/icons'
 type AliOrder = {
   order_number: string; title: string; store: string; ordered_on: string; price: number | null; currency: string
   state: string; status: string; closed: boolean; tracking_number: string; carrier: string
-  carrier_name: string; action: 'add' | 'update' | 'same' | 'skip'; why: string; parcel_id: number | null; parcel_title: string; url: string
+  carrier_name: string; action: 'add' | 'update' | 'same' | 'skip'; why: string; parcel_id: number | null; parcel_title: string; url: string; wants_tracking: boolean; tracking_url: string
 }
 type Page = { text: string; url: string; cards: string[] }
 type Seen = { chars: number; cards: number; numbers: number; page: string }
@@ -26,7 +26,11 @@ const ORDERS_URL = 'https://www.aliexpress.com/p/order/index.html'
 // other order), opens this page and hands it the text once it says it is
 // ready. Order numbers are found as runs of 15 to 19 digits, not between
 // word edges: AliExpress glues the "Copy" button to them ("8190…012Copy").
-// Only text leaves the page, and only to this Pocket Parcels.
+// The orders list shows no tracking numbers, so this page then names the
+// shipped orders it has none for, and the bookmarklet opens each one's
+// tracking page in a hidden frame on AliExpress (same site, so it can read
+// it) and sends its text back. Only text leaves AliExpress, and only to
+// this Pocket Parcels.
 function bookmarklet(origin: string): string {
   const code = `(function(){var B=${JSON.stringify(origin)};var L=/orderId=(\\d{12,20})/i;
 function ids(t){var m=(t||'').match(/\\d+/g)||[],o=[];m.forEach(function(v){if(v.length>=15&&v.length<=19&&o.indexOf(v)<0)o.push(v)});return o}
@@ -37,10 +41,24 @@ if(!id){if(e.children.length>2||/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(e.tagN
 if(seen[id])continue;var c=e;
 while(c.parentElement&&c.parentElement!==document.body){var p=c.parentElement;if(all(p).some(function(x){return x!==id}))break;c=p}seen[id]=1;
 var l=[].map.call(c.querySelectorAll('a[href]'),function(a){return a.href});if(c.tagName==='A')l.push(c.href);l=l.filter(function(h){return /order/i.test(h)});cards.push((c.innerText||'')+'\\n'+l.join('\\n'))}
-var d={kind:'pocket-parcels-aliexpress',url:location.href,text:(document.body.innerText||'').slice(0,900000),cards:cards};
+var d={kind:'pocket-parcels-aliexpress',v:2,url:location.href,text:(document.body.innerText||'').slice(0,900000),cards:cards};
 var w=window.open(B+'/import/aliexpress?from=page','pocket-parcels-import');if(!w){alert('Pocket Parcels: allow pop-ups for this page, then click again.');return}
-window.addEventListener('message',function(e){if(e.source===w&&e.data==='pocket-parcels-ready')w.postMessage(d,B)})})()`
+var box=null;function say(t){if(!t){if(box)box.remove();box=null;return}if(!box){box=document.createElement('div');box.style.cssText='position:fixed;z-index:2147483647;right:16px;bottom:16px;max-width:360px;background:#1f2328;color:#fff;font:14px/1.4 system-ui,sans-serif;padding:10px 14px;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.3)';document.body.appendChild(box)}box.textContent='Pocket Parcels: '+t}
+function txt(doc){var o=[],tw=doc.createTreeWalker(doc.body,4),n;while((n=tw.nextNode())){var pe=n.parentElement;if(pe&&/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(pe.tagName))continue;var s=n.nodeValue.replace(/\\s+/g,' ').trim();if(s)o.push(s)}return o.join('\\n')}
+function look(list,k){if(k>=list.length){say('');w.postMessage({kind:'pocket-parcels-tracking-done'},B);return}
+var order=list[k],url=location.origin+'/p/tracking/index.html?_addShare=no&_login=yes&tradeOrderId='+order;say('looking up tracking numbers, '+(k+1)+' of '+list.length+'…');
+var f=document.createElement('iframe');f.style.cssText='position:fixed;left:-4000px;top:0;width:1200px;height:900px;border:0';f.src=url;document.body.appendChild(f);
+var n=0,last=-1,same=0,tm=setInterval(function(){n++;var t='';try{t=f.contentDocument&&f.contentDocument.body?txt(f.contentDocument):''}catch(x){}
+if(t.length>200&&t.length===last)same++;else same=0;last=t.length;
+if(same>=4&&n>=6||n>=40){clearInterval(tm);if(t)w.postMessage({kind:'pocket-parcels-tracking',order:order,url:url,text:t.slice(0,20000)},B);f.remove();look(list,k+1)}},500)}
+var busy=0;window.addEventListener('message',function(e){if(e.source!==w||e.origin!==B)return;
+if(e.data==='pocket-parcels-ready')w.postMessage(d,B);
+else if(e.data&&e.data.kind==='pocket-parcels-track'&&!busy){busy=1;look((e.data.orders||[]).filter(function(x){return /^\\d{12,20}$/.test(x)}).slice(0,40),0)}})})()`
   return 'javascript:' + encodeURIComponent(code.replace(/\n/g, ''))
+}
+
+function pageDump(p: Page): string {
+  return [p.url, p.text, ...p.cards.map((c, i) => `--- order box ${i + 1} ---\n${c}`)].filter(Boolean).join('\n\n')
 }
 
 function fromAliExpress(origin: string): boolean {
@@ -55,6 +73,10 @@ export default function AliExpressImport() {
   const [reading, setReading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [seen, setSeen] = useState<{ info: Seen; page: Page } | null>(null)
+  const [last, setLast] = useState<Page | null>(null)
+  // tracking numbers the bookmarklet is looking up on AliExpress
+  const [lookup, setLookup] = useState<{ total: number; got: number } | null>(null)
+  const ali = useRef<{ win: Window; origin: string; asked: boolean; page: Page | null; extra: string[] } | null>(null)
   const [done, setDone] = useState<{ added: number; updated: number; parcels: number[] } | null>(null)
   const link = useRef<HTMLAnchorElement>(null)
   const bm = useMemo(() => bookmarklet(window.location.origin), [])
@@ -64,13 +86,22 @@ export default function AliExpressImport() {
   useEffect(() => { link.current?.setAttribute('href', bm) }, [bm])
 
   const read = async (page: Page) => {
-    setReading(true); setDone(null)
+    setReading(true); setDone(null); setLast(page)
     try {
       const r = await api.post<{ orders: AliOrder[]; seen: Seen }>(`${V1}/import/aliexpress/read`, page)
       setOrders(r.orders)
       setSeen(r.orders.length === 0 && r.seen ? { info: r.seen, page } : null)
       setPicked(new Set(r.orders.filter(o => o.action === 'add' || o.action === 'update').map(keyOf)))
       if (r.orders.length === 0) toast('No AliExpress orders on that page', 'err')
+      // shipped orders without a tracking number: ask the AliExpress tab
+      // to read their tracking pages (once per page)
+      const want = r.orders.filter(o => o.wants_tracking).map(o => o.order_number)
+      const a = ali.current
+      if (a && !a.asked && want.length > 0) {
+        a.asked = true; a.page = page; a.extra = []
+        setLookup({ total: Math.min(want.length, 40), got: 0 })
+        try { a.win.postMessage({ kind: 'pocket-parcels-track', orders: want }, a.origin) } catch { setLookup(null) }
+      }
     } catch (e) { toast(errMsg(e), 'err') } finally { setReading(false) }
   }
 
@@ -78,7 +109,22 @@ export default function AliExpressImport() {
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
       const d = e.data
-      if (!fromAliExpress(e.origin) || !d || d.kind !== 'pocket-parcels-aliexpress') return
+      if (!fromAliExpress(e.origin) || !d) return
+      const a = ali.current
+      if (d.kind === 'pocket-parcels-tracking' && a && a.page) {
+        a.extra.push(`${String(d.text || '')}\n${String(d.url || '')}`)
+        setLookup(l => l && { ...l, got: l.got + 1 })
+        return
+      }
+      if (d.kind === 'pocket-parcels-tracking-done' && a && a.page) {
+        const page = a.page, extra = a.extra
+        a.page = null; setLookup(null)
+        if (extra.length > 0) read({ ...page, cards: [...page.cards, ...extra] })
+        return
+      }
+      if (d.kind !== 'pocket-parcels-aliexpress') return
+      // a bookmarklet from before 0.4.5 cannot look tracking numbers up
+      ali.current = d.v >= 2 && e.source ? { win: e.source as Window, origin: e.origin, asked: false, page: null, extra: [] } : null
       read({ text: String(d.text || ''), url: String(d.url || ''), cards: Array.isArray(d.cards) ? d.cards.map(String).slice(0, 500) : [] })
     }
     window.addEventListener('message', onMsg)
@@ -111,6 +157,8 @@ export default function AliExpressImport() {
         {' '}<Link to="/parcels">See your parcels</Link>. Orders without a tracking number get it from the order’s tracking page, from AliExpress’s shipping email in Pocket Mail, or when you type it in.
       </div></div>}
 
+      {lookup && <div className="callout"><Icon name="search" size={15} /><div>Looking up tracking numbers on AliExpress: {lookup.got} of {lookup.total}. Keep the AliExpress tab open; the list updates when it is done.</div></div>}
+
       {orders && orders.length > 0 ? (
         <Card flush title={`${plural(orders.length, 'order')} on the page`} sub="Ticked ones are added or brought up to date"
           actions={<button type="button" className="btn primary" disabled={saving || chosen.length === 0} onClick={save}>
@@ -132,13 +180,14 @@ export default function AliExpressImport() {
                 {o.parcel_id ? <Link to={`/parcels/${o.parcel_id}`} className="btn ghost sm" onClick={e => e.stopPropagation()}>Open</Link> : null}
               </label>)
           })}</div>
+          {last && <div className="ali-report muted small">Something read wrong? <button type="button" className="link-btn" onClick={async () => toast(await copyText(pageDump(last)) ? 'Copied: remove your name and address before sending it' : 'Could not copy', 'ok')}>Copy what Parcels got</button> and send it with your report.</div>}
         </Card>
       ) : orders && <Card><Empty title="No orders found" icon="package">That page had no AliExpress order numbers. Open “My orders” on AliExpress (or an order’s tracking page) and try again.</Empty>
         {seen && <div className="stack ali-seen">
           <p className="muted small">What Parcels got{seen.info.page ? <> from <span className="mono">{seen.info.page}</span></> : ''}: {plural(seen.info.chars, 'character')} of text, {plural(seen.info.cards, 'order box', 'order boxes')}, {plural(seen.info.numbers, 'order-like number')}.
             {seen.info.chars < 200 ? ' Almost nothing came through: the page may not have finished loading.' : seen.info.numbers === 0 ? ' The page shows no order numbers, so it is probably not the orders list, or AliExpress hides them in this view.' : ' Order numbers are there but could not be read: the page is laid out in a way Parcels does not know yet.'}</p>
           <p className="muted small">To get this fixed, copy what Parcels got, remove your name and address, and send it with your report.</p>
-          <div className="row"><button type="button" className="btn sm" onClick={async () => toast(await copyText([seen.page.url, seen.page.text, ...seen.page.cards.map((c, i) => `--- order box ${i + 1} ---\n${c}`)].filter(Boolean).join('\n\n')) ? 'Copied' : 'Could not copy', 'ok')}><Icon name="copy" size={15} />Copy what Parcels got</button></div>
+          <div className="row"><button type="button" className="btn sm" onClick={async () => toast(await copyText(pageDump(seen.page)) ? 'Copied' : 'Could not copy', 'ok')}><Icon name="copy" size={15} />Copy what Parcels got</button></div>
         </div>}
       </Card>}
 

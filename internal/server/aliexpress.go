@@ -39,6 +39,10 @@ type aliView struct {
 	ParcelID    *int64 `json:"parcel_id"`
 	ParcelTitle string `json:"parcel_title"`
 	URL         string `json:"url"`
+	// shipped, and neither the page nor Parcels has its tracking number:
+	// the bookmarklet looks it up on the order's tracking page
+	WantsTracking bool   `json:"wants_tracking"`
+	TrackingURL   string `json:"tracking_url"`
 }
 
 // handleAliRead reads the orders on an AliExpress page and says what would
@@ -200,7 +204,11 @@ func (s *Server) aliPlan(ctx context.Context, uid int64, o track.AliOrder) aliVi
 	if o.Carrier == "" {
 		v.CarrierName = ""
 	}
-	if p := s.aliParcel(ctx, uid, o); p != nil {
+	p := s.aliParcel(ctx, uid, o)
+	if o.Order != "" && o.Number == "" && !o.Closed && o.Status == track.StatusInTransit && (p == nil || p.TrackingNumber == "" && p.Active()) {
+		v.WantsTracking, v.TrackingURL = true, track.AliExpressTrackingURL(o.Order)
+	}
+	if p != nil {
 		v.ParcelID, v.ParcelTitle = &p.ID, p.Title
 		cp := *p
 		if changes := s.aliChanges(ctx, uid, &cp, o); len(changes) > 0 {
