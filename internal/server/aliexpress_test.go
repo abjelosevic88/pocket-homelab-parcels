@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -417,8 +416,12 @@ func TestAliExpressSharedPackage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Title != "Screwdriver + Bits set" || p.Price == nil || *p.Price != 435 || !strings.Contains(p.Notes, "3073333333332097") || !strings.Contains(p.Notes, "Bits Store") {
+	if p.Title != "Screwdriver + Bits set" || p.Price == nil || *p.Price != 435 || p.Notes != "" {
 		t.Errorf("parcel = %+v", p)
+	}
+	// what it holds is its contents, order by order, not words in its notes
+	if items, _ := a.st.ListItems(ctx, uid, p.ID); len(items) != 2 || items[1].Order != "3073333333332097" || items[1].Store != "Bits Store" || items[1].Title != "Bits set" || items[1].Price == nil || *items[1].Price != 125 {
+		t.Errorf("items = %+v", items)
 	}
 	for k, m := range aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page)) {
 		if m["action"] != "same" {
@@ -462,8 +465,11 @@ func TestAliExpressSharedPackageLater(t *testing.T) {
 	}
 	a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(read)})
 	p, _ := a.st.ParcelByNumber(ctx, uid, "CAINIAO123456789012")
-	if p == nil || p.Title != "Screwdriver + Bits set" || !strings.Contains(p.Notes, "3074444444442097") {
+	if p == nil || p.Title != "Screwdriver + Bits set" || p.Notes != "" {
 		t.Errorf("parcel = %+v", p)
+	}
+	if items, _ := a.st.ListItems(ctx, uid, p.ID); len(items) != 2 || items[0].Order != "3074444444441097" || items[1].Order != "3074444444442097" {
+		t.Errorf("items = %+v", items)
 	}
 	if w, _ := a.st.ParcelByOrder(ctx, uid, "3074444444442097", true); w == nil || !w.Archived {
 		t.Errorf("waiting parcel = %+v", w)
@@ -497,8 +503,13 @@ func TestAliExpressNumberAndItemsLater(t *testing.T) {
 		items[1].Quantity != 2 || items[1].Image != "" || items[1].URL != "" {
 		t.Fatalf("items = %+v", items)
 	}
-	if strings.Contains(p.Notes, "SLWF") || strings.Contains(p.Notes, "store") {
+	if p.Notes != "" {
 		t.Errorf("notes = %q", p.Notes)
+	}
+	// notes an older Parcels wrote go when the order is read again
+	p.Notes = "AliExpress store: Smlight Store\nShipped with: AliExpress Standard Shipping"
+	if err := a.st.UpdateParcel(ctx, uid, p); err != nil {
+		t.Fatal(err)
 	}
 	// the number and the steps arrive
 	second := map[string]any{"orders": []map[string]any{order}, "tracking": []map[string]any{{"order_number": "3075555555551097", "packages": []map[string]any{{
@@ -514,11 +525,34 @@ func TestAliExpressNumberAndItemsLater(t *testing.T) {
 	if p.TrackingNumber != "CAINIAO123456789012" || p.Status != track.StatusInTransit || p.StatusText != "Arrivé à l'aéroport d'origine" || p.Location != "Shenzhen" {
 		t.Errorf("after the number = %+v", p)
 	}
-	if items, _ := a.st.ListItems(ctx, uid, p.ID); len(items) != 2 {
+	if items, _ := a.st.ListItems(ctx, uid, p.ID); len(items) != 2 || items[0].Service != "Expédition standard AliExpress" || items[0].Image == "" {
 		t.Errorf("items doubled or lost: %+v", items)
+	}
+	if p.Notes != "" {
+		t.Errorf("old notes kept: %q", p.Notes)
+	}
+	// the person's own notes are never touched, even beside such a line
+	p.Notes = "Gift for Ana\nShipped with: whatever"
+	if err := a.st.UpdateParcel(ctx, uid, p); err != nil {
+		t.Fatal(err)
+	}
+	if m := aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", second))["3075555555551097"]; m["action"] != "same" {
+		t.Errorf("own notes = %v", m)
 	}
 	if m := aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", second))["3075555555551097"]; m["action"] != "same" {
 		t.Errorf("third = %v", m)
+	}
+	// a pasted page later (no lines, no pictures) loses nothing
+	pasted := map[string]any{"orders": []map[string]any{{"order_number": "3075555555551097", "title": "HDMI-CEC board", "store": "Smlight Store", "ordered_ms": ms(4)}},
+		"tracking": []map[string]any{{"order_number": "3075555555551097", "packages": []map[string]any{{"number": "CAINIAO123456789012", "service": "Other service"}}}}}
+	if r := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", pasted); len(ticked(r)) > 0 {
+		a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(r)})
+	}
+	if items, _ := a.st.ListItems(ctx, uid, p.ID); len(items) != 2 || items[0].Image == "" || items[0].Service != "Other service" {
+		t.Errorf("after a pasted page: %+v", items)
+	}
+	if p, _ = a.st.GetParcel(ctx, uid, p.ID); p.Notes != "Gift for Ana\nShipped with: whatever" {
+		t.Errorf("own notes changed: %q", p.Notes)
 	}
 	// and the detail page gets them
 	if d := a.ok(a.alice, "GET", fmt.Sprintf("/api/v1/parcels/%d", p.ID), nil); len(d["items"].([]any)) != 2 {

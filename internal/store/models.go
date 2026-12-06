@@ -266,4 +266,5 @@ type Item struct {
 	Currency string `json:"currency"`
 	Image    string `json:"image_url"`
 	URL      string `json:"url"`
+	Service  string `json:"service"` // how its package travels
 }

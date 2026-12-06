@@ -128,6 +128,7 @@ function Contents({ items, shop }: { items: ParcelItem[]; shop: string }) {
     g.items.push(it)
   }
   const count = items.reduce((n, it) => n + Math.max(1, it.quantity), 0)
+  const services = [...new Set(items.map(it => it.service || '').filter(Boolean))]
   const orderURL = (n: string) => shop === 'AliExpress' && /^\d{12,20}$/.test(n) ? `https://www.aliexpress.com/p/order/detail.html?orderId=${n}` : ''
   return (
     <Card flush title="In this parcel" sub={orders.length > 1 ? `${count} things from ${orders.length} orders, sent together` : `${count} ${count === 1 ? 'thing' : 'things'}`}>
@@ -154,6 +155,7 @@ function Contents({ items, shop }: { items: ParcelItem[]; shop: string }) {
           </ul>
         </div>
       ))}
+      {services.length > 0 && <div className="contents-service muted small">Shipped with {services.join(', ')}</div>}
     </Card>
   )
 }

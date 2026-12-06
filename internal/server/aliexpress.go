@@ -698,15 +698,14 @@ func (s *Server) aliChanges(ctx context.Context, uid int64, p *store.Parcel, o t
 	for _, it := range items {
 		held[it.Order] = true
 	}
-	newItems := false
-	for _, it := range o.Items {
-		newItems = newItems || !held[it.Order]
+	_, newItems := aliItemsNow(items, o)
+	// the contents Parcels wrote into the notes before they had a place of
+	// their own go; notes the person wrote stay as they are
+	if aliOwnNotes(p.Notes) {
+		p.Notes = ""
+		newItems = true
 	}
-	if newItems && aliOwnNotes(p.Notes) {
-		// the contents written into the notes before they had a place of their own
-		p.Notes = aliNotes(o)
-	}
-	// orders sent in the same package that the parcel does not name yet
+	// orders sent in the same package that the parcel does not hold yet
 	missing := []string{}
 	if parts := o.Parts; len(parts) > 1 {
 		for _, q := range parts {
@@ -715,14 +714,6 @@ func (s *Server) aliChanges(ctx context.Context, uid int64, p *store.Parcel, o t
 			}
 		}
 		if len(missing) > 0 {
-			if len(o.Items) == 0 {
-				block := aliNotes(o)
-				if aliOwnNotes(p.Notes) {
-					p.Notes = block
-				} else {
-					p.Notes = strings.TrimSpace(p.Notes) + "\n\n" + block
-				}
-			}
 			// a name Parcels gave becomes the name of everything in it
 			for _, q := range parts {
 				if q.Title != "" && p.Title == q.Title && o.Title != "" {
@@ -832,7 +823,7 @@ func (s *Server) aliAdd(ctx context.Context, uid int64, st store.Settings, o tra
 			p.ExternalID = o.Order + "/" + firstNonEmpty(o.Number, fmt.Sprint(time.Now().UnixNano()))
 		}
 	}
-	p.Notes = aliNotes(o)
+	// the notes are the person's: what is in it shows as its contents
 	now := time.Now().UTC().Format(time.RFC3339)
 	final := said != nil && said.Found && track.Final(said.Status)
 	if o.State == "ended" && o.Number != "" {
@@ -905,7 +896,9 @@ func (s *Server) aliUpdate(ctx context.Context, uid int64, st store.Settings, p 
 	}
 	s.aliSteps(ctx, uid, p, o)
 	s.aliFold(ctx, uid, p, o)
-	if err := s.store.SetOrderItems(ctx, uid, p.ID, aliItems(o)); err != nil {
+	have, _ := s.store.ListItems(ctx, uid, p.ID)
+	keep, _ := aliItemsNow(have, o)
+	if err := s.store.SetOrderItems(ctx, uid, p.ID, keep); err != nil {
 		s.log.Debug("aliexpress: items", "parcel", p.ID, "err", err)
 	}
 	if p.TrackingNumber != before.TrackingNumber && p.Provider != "" {
@@ -937,36 +930,13 @@ func aliLatest(o track.AliOrder) string {
 	return last.UTC().Format(time.RFC3339)
 }
 
-// aliNotes are the notes a parcel from AliExpress starts with: where it
-// came from, and what is in it when it holds several orders.
-func aliNotes(o track.AliOrder) string {
-	var notes []string
-	if len(o.Items) > 0 {
-		// what is in it shows as the parcel's contents
-	} else if len(o.Parts) > 1 {
-		notes = append(notes, fmt.Sprintf("In this package: %d AliExpress orders, sent together", len(o.Parts)))
-		for _, p := range o.Parts {
-			line := "• " + firstNonEmpty(track.Clip(p.Title, 160), "Order") + " — order " + p.Order
-			if p.Store != "" {
-				line += ", " + p.Store
-			}
-			if p.Price != nil {
-				line += fmt.Sprintf(", %s %d.%02d", firstNonEmpty(p.Currency, "USD"), *p.Price/100, *p.Price%100)
-			}
-			notes = append(notes, line)
-		}
-	} else if o.Store != "" {
-		notes = append(notes, "AliExpress store: "+o.Store)
-	}
-	if o.Service != "" {
-		notes = append(notes, "Shipped with: "+o.Service)
-	}
-	return strings.Join(notes, "\n")
-}
-
-// aliOwnNotes reports whether notes are only what Parcels wrote, so they
-// may be written again.
+// aliOwnNotes reports whether notes are only what Parcels wrote into them
+// before 0.5.6 (store, shipping service, orders sent together), so they
+// may be cleared: Parcels no longer writes notes.
 func aliOwnNotes(notes string) bool {
+	if !strings.Contains(notes, "AliExpress store: ") && !strings.Contains(notes, "Shipped with: ") && !strings.Contains(notes, "In this package: ") {
+		return false
+	}
 	for _, l := range strings.Split(notes, "\n") {
 		if l != "" && !strings.HasPrefix(l, "AliExpress store: ") && !strings.HasPrefix(l, "Shipped with: ") && !strings.HasPrefix(l, "In this package: ") && !strings.HasPrefix(l, "• ") {
 			return false
@@ -1011,11 +981,68 @@ func safeLink(s string) string {
 	return u.String()
 }
 
+// aliItemsNow are the items to write for an order into a parcel that
+// holds have, and whether that says something new. The order's lines
+// replace what the parcel holds of it; a pasted page (no lines) only adds
+// orders it does not hold yet, so pictures and links are never lost; a
+// shipping service once known stays.
+func aliItemsNow(have []store.Item, o track.AliOrder) ([]store.Item, bool) {
+	held := map[string][]store.Item{}
+	service := map[string]string{}
+	for _, it := range have {
+		held[it.Order] = append(held[it.Order], it)
+		if it.Service != "" {
+			service[it.Order] = it.Service
+		}
+	}
+	var out []store.Item
+	changed := false
+	done := map[string]bool{}
+	for _, it := range aliItems(o) {
+		was, holds := held[it.Order]
+		switch {
+		case !holds:
+			changed = true
+		case it.Service != "" && it.Service != service[it.Order]:
+			changed = true
+		}
+		if it.Service == "" {
+			it.Service = service[it.Order]
+		}
+		if holds && len(o.Items) == 0 {
+			// what a pasted page knows is less than what the parcel holds
+			if done[it.Order] {
+				continue
+			}
+			done[it.Order] = true
+			for _, h := range was {
+				h.Service = it.Service
+				out = append(out, h)
+			}
+			continue
+		}
+		out = append(out, it)
+	}
+	return out, changed
+}
+
 // aliItems are an order's items as the parcel keeps them.
+// Without the lines (a pasted page), each order is one item: its name,
+// store and price.
 func aliItems(o track.AliOrder) []store.Item {
 	out := make([]store.Item, 0, len(o.Items))
 	for _, it := range o.Items {
-		out = append(out, store.Item{Order: it.Order, Store: it.Store, Title: it.Title, Variant: it.Variant, Quantity: it.Quantity, Price: it.Price, Currency: it.Currency, Image: it.Image, URL: it.URL})
+		out = append(out, store.Item{Order: it.Order, Store: it.Store, Title: it.Title, Variant: it.Variant, Quantity: it.Quantity, Price: it.Price, Currency: it.Currency, Image: it.Image, URL: it.URL, Service: o.Service})
+	}
+	if len(out) == 0 {
+		for _, q := range track.AliParts(o) {
+			if q.Title != "" {
+				out = append(out, store.Item{Order: q.Order, Store: q.Store, Title: q.Title, Quantity: 1, Price: q.Price, Currency: q.Currency, Service: o.Service})
+			}
+		}
+		if len(o.Parts) < 2 && len(out) == 1 && o.Package > 1 {
+			out[0].Price = nil // the order's price is on its first package
+		}
 	}
 	return out
 }
