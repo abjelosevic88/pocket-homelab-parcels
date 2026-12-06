@@ -1,6 +1,12 @@
 package track
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
 
 // The live orders page as of December 2026 (desktop, English), selected
 // and copied: "Ref. Number" and "Date". The same page in French and with
@@ -171,5 +177,41 @@ func TestParseLooseDate(t *testing.T) {
 		if got := ParseLooseDate(in); got != want {
 			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Cainiao's answer for an Economy parcel months after the hand-over to the
+// destination's post: the overall status stays "DELIVERING", which is not
+// "out for delivery"; the latest step says where it is.
+func TestCainiaoHandedOver(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true,"module":[{"mailNo":"UW930064755KG","status":"DELIVERING","statusDesc":"Delivering","mailType":"Economy",
+			"detailList":[{"timeStr":"2026-09-04 13:23:29","timeZone":"GMT+8","actionCode":"LH_ARRIVE","standerdDesc":"Arrived at linehaul office"},
+			{"timeStr":"2026-08-23 13:51:16","timeZone":"GMT+8","actionCode":"LH_DEPART","standerdDesc":"Departed from departure country/region"}]},
+			{"mailNo":"LP00700000000002","status":"SIGN","detailList":[{"timeStr":"2026-09-04 13:23:29","timeZone":"GMT+8","actionCode":"LH_ARRIVE","standerdDesc":"Arrived at linehaul office"}]}]}`))
+	}))
+	defer srv.Close()
+	c := &Cainiao{Base: srv.URL, HTTP: srv.Client()}
+	got, err := c.Get(context.Background(), []string{"UW930064755KG", "LP00700000000002"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := got["UW930064755KG"]; r == nil || r.Status != StatusInTransit || r.Text != "Arrived at linehaul office" {
+		t.Errorf("handed over = %+v", r)
+	}
+	// an end the overall status names still counts
+	if r := got["LP00700000000002"]; r == nil || r.Status != StatusDelivered {
+		t.Errorf("signed = %+v", r)
+	}
+}
+
+func TestAliCodes(t *testing.T) {
+	for codes, want := range map[string]string{"FINISH": "completed", "TRACKING,CONFIRM_GOODS,WAIT_BUYER_ACCEPT_GOODS": "", "IN_CANCEL": "cancelled", "": ""} {
+		if got := AliOrderState(strings.Split(codes, ",")); got != want {
+			t.Errorf("%s = %q, want %q", codes, got, want)
+		}
+	}
+	if !AliPackageDelivered([]string{"SIGN"}) || AliPackageDelivered([]string{"WAIT_SIGN", "LH_ARRIVE"}) || AliPackageDelivered([]string{"SIGN_FAILED"}) {
+		t.Error("package codes read wrong")
 	}
 }

@@ -17,7 +17,7 @@ import { AGENT_CODE, bookmarklet } from '../aliexpress/bookmarklet'
 type AliEvent = { at: string; text: string; place: string }
 type AliOrder = {
   order_number: string; title: string; store: string; ordered_on: string; price: number | null; currency: string
-  tracking_number: string; carrier: string; service: string; package: number; packages: number; checked: boolean; events: AliEvent[] | null
+  tracking_number: string; carrier: string; service: string; package: number; packages: number; checked: boolean; state: string; events: AliEvent[] | null
   carrier_name: string; action: 'add' | 'update' | 'same'; tick: boolean; why: string; status: string; status_text: string; status_at: string
   parcel_id: number | null; parcel_title: string; url: string; wants_tracking: boolean
 }
@@ -206,7 +206,7 @@ export default function AliExpressImport() {
                   <span className="muted small ellipsis">{[o.store, o.order_number && `Order ${o.order_number}`, o.ordered_on && fmtDate(o.ordered_on), o.price != null && o.package <= 1 && money(o.price, o.currency || 'USD')].filter(Boolean).join(' · ')}</span>
                   <span className="small ellipsis find-meta">
                     <span className={`badge ${o.action === 'add' ? (o.tick ? 'accent' : '') : o.action === 'update' ? 'ok' : ''}`}>{o.action === 'add' ? 'New' : o.action === 'update' ? 'Update' : 'Here'}</span>
-                    <span className="muted"> {o.action === 'update' ? `Adds ${o.why}` : o.why}{says ? ` · ${says}` : ''}</span>
+                    <span className="muted"> {o.action === 'update' ? (o.why.startsWith('marks') ? 'M' + o.why.slice(1) : `Adds ${o.why}`) : o.why}{says ? ` · ${says}` : ''}</span>
                     {o.tracking_number && <span className="mono"> · {spacedNumber(o.tracking_number)}</span>}
                     {o.service && <span className="muted"> · {o.service}</span>}
                   </span>

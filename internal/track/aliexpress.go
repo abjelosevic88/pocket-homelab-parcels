@@ -43,8 +43,11 @@ type AliOrder struct {
 	Packages  int    `json:"packages"` // how many packages the order came in
 	// Checked: AliExpress was asked for this order's tracking number, so an
 	// empty Number means it has none yet, not that nobody looked.
-	Checked bool       `json:"checked"`
-	Events  []AliEvent `json:"events"` // AliExpress's own steps, kept when no carrier knows the parcel
+	Checked bool `json:"checked"`
+	// what AliExpress's own codes say about the order: "completed",
+	// "cancelled", "delivered" (a package's latest step), or nothing
+	State  string     `json:"state"`
+	Events []AliEvent `json:"events"` // AliExpress's own steps, kept when no carrier knows the parcel
 }
 
 // AliEvent is one step on AliExpress's tracking page.
@@ -376,6 +379,9 @@ func MergeAli(a, b AliOrder) AliOrder {
 		a.Events = b.Events
 	}
 	a.Checked = a.Checked || b.Checked
+	if a.State == "" {
+		a.State = b.State
+	}
 	return a
 }
 
@@ -457,3 +463,36 @@ func AliExpressURL(order string) string {
 
 // Clip cuts s to at most n bytes without splitting a character.
 func Clip(s string, n int) string { return clip(s, n) }
+
+// AliExpress's order status codes (the same in every language: they are
+// what its systems use, documented in its open platform's order API).
+var (
+	aliCompleted = map[string]bool{"FINISH": true, "FINISHED": true, "TRADE_FINISHED": true, "TRADE_SUCCESS": true, "ORDER_FINISHED": true, "COMPLETED": true}
+	aliCancelled = map[string]bool{"IN_CANCEL": true, "CANCELLED": true, "CANCELED": true, "TRADE_CLOSED": true, "ORDER_CLOSED": true, "TRADE_CANCELLED": true}
+)
+
+// AliOrderState reads an order's codes: "completed", "cancelled" or "".
+func AliOrderState(codes []string) string {
+	for _, c := range codes {
+		c = strings.ToUpper(strings.TrimSpace(c))
+		switch {
+		case aliCompleted[c]:
+			return "completed"
+		case aliCancelled[c]:
+			return "cancelled"
+		}
+	}
+	return ""
+}
+
+// AliPackageDelivered reads the codes of a package's latest step on
+// AliExpress (its logistics are Cainiao's, whose codes say SIGN for handed
+// to the buyer).
+func AliPackageDelivered(codes []string) bool {
+	for _, c := range codes {
+		if cainiaoStatus(c, "") == StatusDelivered {
+			return true
+		}
+	}
+	return false
+}

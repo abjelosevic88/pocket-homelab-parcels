@@ -128,6 +128,27 @@ function dayOf(text) {
 }
 function pad(n) { return (n < 10 ? '0' : '') + n }
 
+// ---- codes: the values AliExpress's systems use for states and buttons
+// (FINISH, WAIT_BUYER_ACCEPT_GOODS, TRACKING…), the same in every language.
+// What a code means is decided in Parcels (track/aliexpress.go); here they
+// are only gathered, with where they were found for the report. ----
+var CODE = /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$/
+var NOT_CODE_KEY = /zip|post|phone|mobile|country|province|city|addr|name|title|nick|mail|currency|lang|locale|region|site|unit|symbol/i
+function codesIn(v, path, out, seen, depth) {
+  if (!isObj(v) || depth > 5) return out
+  var keys = Array.isArray(v) ? v.slice(0, 20).map(function (_, i) { return i }) : Object.keys(v).slice(0, 80)
+  keys.forEach(function (k) {
+    var x = v[k], at = Array.isArray(v) ? path : path ? path + '.' + k : String(k)
+    if (typeof x === 'string') {
+      if (x.length < 4 || x.length > 40 || !CODE.test(x) || /\d{4}/.test(x) || NOT_CODE_KEY.test(String(k))) return
+      if (out.indexOf(x) < 0) out.push(x)
+      if (seen) { var l = seen[at] || (seen[at] = []); if (l.indexOf(x) < 0 && l.length < 20) l.push(x) }
+    } else if (isObj(x) && !/^(orderLines|itemList|skuList|progressNodeList)$/.test(String(k))) codesIn(x, at, out, seen, depth + 1)
+  })
+  return out
+}
+var diagCodes = {}
+
 // ---- 1. the orders the page holds ----
 
 // an order as the orders page keeps it: { orderId, orderLines: [...] }
@@ -140,9 +161,10 @@ function orderData(v) {
 function fromData(d, src) {
   var lines = d.orderLines.filter(isObj)
   var buttons = Array.isArray(d.buttons) ? d.buttons.map(function (b) { return isObj(b) ? str(b.type) : '' }).filter(Boolean) : []
+  var codes = codesIn(d, '', [], diagCodes, 0)
   return {
     order_number: str(d.orderId), title: plain(lines[0] && lines[0].itemTitle), items: lines.length, store: plain(d.storeName),
-    total: plain(d.totalPriceText), currency: str(d.currencyCode), date: plain(d.orderDateText), day: dayOf(d.orderDateText), ordered_ms: momentIn(d), buttons: buttons, src: src,
+    total: plain(d.totalPriceText), currency: str(d.currencyCode), date: plain(d.orderDateText), day: dayOf(d.orderDateText), ordered_ms: momentIn(d), buttons: buttons, codes: codes.slice(0, 60), src: src,
   }
 }
 
@@ -346,7 +368,17 @@ function packagesOfTracking(r) {
   lines.forEach(function (l) {
     if (!isObj(l) || !str(l.mailNo)) return
     var partner = isObj(l.logisticsCpInfo) ? plain(l.logisticsCpInfo.cpName) : '', service = plain(l.logisticsCarrierName)
-    out.push({ number: str(l.mailNo), service: service && partner && service !== partner ? service + ' (' + partner + ')' : service || partner, events: steps(l.detailList) })
+    // the codes of its latest step (not of the whole bar of steps, which
+    // also names the ones still to come)
+    var latest = null
+    if (Array.isArray(l.detailList)) l.detailList.forEach(function (x) { if (isObj(x) && (!latest || Number(x.time) > Number(latest.time))) latest = x })
+    var codes = latest ? codesIn(latest, 'step', [], null, 0).filter(function (c) { return !/^(PROGRESS|NORMAL)$/.test(c) }) : []
+    if (latest && isObj(latest.latestNodeResourceInfoDTO) && isObj(latest.latestNodeResourceInfoDTO.latestNodeProgressBarDTO)) {
+      var cur = latest.latestNodeResourceInfoDTO.latestNodeProgressBarDTO.currentNode
+      if (typeof cur === 'string' && CODE.test(cur) && codes.indexOf(cur) < 0) codes.push(cur)
+    }
+    codes.forEach(function (c) { var at = diagCodes['package step'] || (diagCodes['package step'] = []); if (at.indexOf(c) < 0 && at.length < 30) at.push(c) })
+    out.push({ number: str(l.mailNo), service: service && partner && service !== partner ? service + ' (' + partner + ')' : service || partner, codes: codes.slice(0, 30), events: steps(l.detailList) })
   })
   if (!out.length) fieldsNamed(r && r.data, NUMBER_FIELDS, [], 0).forEach(function (n) { out.push({ number: n, service: '', events: [] }) })
   return out
@@ -456,6 +488,7 @@ ordersInFirstAnswer(diag, function (first) {
   // the page of one order (its tracking or details page): its address names it
   var named = ORDER_LINK.exec(location.search)
   if (named && at[named[1]] === undefined && !data) orders.unshift({ order_number: named[1], title: '', src: 'page address' })
+  diag.codes = diagCodes
   diag.found = { page_data: tree.length, first_answer: first.length, page_text: shown.length }
   var d = { kind: 'pocket-parcels-orders', v: 3, url: location.href, orders: orders.slice(0, 500), diag: diag }
   // nothing found: send the page's words, so Parcels can say what it got

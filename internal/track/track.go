@@ -455,7 +455,7 @@ func cainiaoStatus(code, words string) string {
 		return StatusDelivered
 	case strings.Contains(c, "WAIT_SIGN"), strings.Contains(c, "PICKUP"), strings.Contains(c, "STA_INBOUND"):
 		return StatusPickup
-	case strings.Contains(c, "DELIVERING"), strings.Contains(c, "OUT_FOR"):
+	case strings.Contains(c, "OUT_FOR"):
 		return StatusOutForDelivery
 	case strings.Contains(c, "FAIL"), strings.Contains(c, "EXCEPTION"), strings.Contains(c, "ABNORMAL"):
 		return StatusException
@@ -520,9 +520,14 @@ func (c *Cainiao) Get(ctx context.Context, numbers []string) (map[string]*Result
 				r.Found = true
 				last := r.Events[n-1]
 				r.Text, r.At = last.Description, last.At
-				r.Status = firstNonEmpty(cainiaoStatus(m.Status, m.StatusDesc), last.Status)
-				if r.Status == StatusPending {
-					r.Status = last.Status
+				// the parcel's overall status counts only when it is an end
+				// (delivered, sent back) or a problem: "DELIVERING" is what
+				// Cainiao says from hand-over to the destination's post on,
+				// also for months after Economy tracking stopped there, so it
+				// is not "out for delivery"; the latest step says where it is
+				r.Status = last.Status
+				if st := cainiaoStatus(m.Status, ""); Final(st) || st == StatusException {
+					r.Status = st
 				}
 			}
 			if m.ETA != nil {

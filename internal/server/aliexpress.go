@@ -34,6 +34,9 @@ import (
 
 const aliShop = "AliExpress"
 
+// aliQuiet is how long without news makes a parcel one that came long ago.
+const aliQuiet = 30 * 24 * time.Hour
+
 var aliOrderNumber = regexp.MustCompile(`^\d{12,20}$`)
 
 // aliOrderIn is an order as the page on AliExpress holds it.
@@ -48,6 +51,9 @@ type aliOrderIn struct {
 	Day       string `json:"day"`        // YYYY-MM-DD, read in the browser, which knows every language's months
 	OrderedMS int64  `json:"ordered_ms"` // when the page gives the moment itself
 	Card      string `json:"card"`       // the text of the order's box, when that is all there was
+	// the codes in the page's data for the order (status, buttons): AliExpress's
+	// own words for its state, the same in every language
+	Codes []string `json:"codes"`
 }
 
 // aliTrackIn is what AliExpress answered about one order's packages.
@@ -55,8 +61,9 @@ type aliTrackIn struct {
 	Order    string `json:"order_number"`
 	Error    string `json:"error"`
 	Packages []struct {
-		Number  string `json:"number"`
-		Service string `json:"service"`
+		Number  string   `json:"number"`
+		Service string   `json:"service"`
+		Codes   []string `json:"codes"` // the codes of its latest step
 		Events  []struct {
 			MS    int64  `json:"ms"`
 			Text  string `json:"text"`
@@ -127,6 +134,10 @@ func aliOrders(in aliPage) []track.AliOrder {
 		} else {
 			o.OrderedOn = track.ParseLooseDate(firstN(d.Date, 200))
 		}
+		if len(d.Codes) > 60 {
+			d.Codes = d.Codes[:60]
+		}
+		o.State = track.AliOrderState(d.Codes)
 		if d.Card != "" {
 			// only the page's text was to be had: read what it shows
 			if c := track.AliOrdersFromText("", "", []string{firstN(d.Card, 20000)}); len(c) == 1 && (c[0].Order == "" || c[0].Order == o.Order) {
@@ -174,6 +185,9 @@ func aliOrders(in aliPage) []track.AliOrder {
 			seen[n] = true
 			one := o
 			one.Number, one.Carrier, one.Service = n, "cainiao", strings.TrimSpace(firstN(p.Service, 120))
+			if o.State == "" && track.AliPackageDelivered(p.Codes) {
+				one.State = "delivered"
+			}
 			one.Events = nil
 			for _, e := range p.Events {
 				t := msTime(e.MS)
@@ -336,6 +350,9 @@ func cleanAli(o track.AliOrder) (track.AliOrder, bool) {
 	if o.Number != "" {
 		o.Carrier = "cainiao"
 	}
+	if o.State != "completed" && o.State != "cancelled" && o.State != "delivered" {
+		o.State = ""
+	}
 	if o.OrderedOn != "" && !validDate(o.OrderedOn) {
 		o.OrderedOn = ""
 	}
@@ -470,6 +487,17 @@ func (pl *aliPlanner) plan(o track.AliOrder) aliView {
 		return v
 	}
 	v.Action = "add"
+	switch o.State {
+	case "completed":
+		v.Why = "Completed on AliExpress"
+		return v
+	case "delivered":
+		v.Why = "Already delivered"
+		return v
+	case "cancelled":
+		v.Why = "Cancelled on AliExpress"
+		return v
+	}
 	if o.Number == "" {
 		// no number: all that can be told is how long ago it was ordered
 		v.Tick = daysSince(o.OrderedOn) >= 0 && daysSince(o.OrderedOn) <= 30
@@ -488,6 +516,13 @@ func (pl *aliPlanner) plan(o track.AliOrder) aliView {
 			}
 			return v
 		}
+		// news that stopped long ago: Cainiao's Economy tracking ends at
+		// the hand-over to the destination's post, so a parcel that came
+		// months ago still reads "on its way" there
+		if t := track.ParseTime(r.At); !t.IsZero() && time.Since(t) > aliQuiet {
+			v.Why = "No news since " + t.In(time.Local).Format("2 Jan 2006")
+			return v
+		}
 		v.Tick, v.Why = true, "On its way"
 		return v
 	}
@@ -500,7 +535,7 @@ func (pl *aliPlanner) plan(o track.AliOrder) aliView {
 		}
 	}
 	switch {
-	case !last.IsZero() && time.Since(last) > 45*24*time.Hour, last.IsZero() && daysSince(o.OrderedOn) > 90:
+	case !last.IsZero() && time.Since(last) > aliQuiet, last.IsZero() && daysSince(o.OrderedOn) > 90:
 		v.Why = "No news for a long time"
 	default:
 		v.Tick, v.Why = true, "Has a tracking number"
@@ -550,6 +585,15 @@ func (s *Server) aliChanges(ctx context.Context, uid int64, p *store.Parcel, o t
 	}
 	if s.aliNews(ctx, uid, p, o) {
 		out = append(out, "new steps")
+	}
+	// AliExpress says the order is done: the parcel arrived. Its own codes
+	// say so, not words; nobody is told it "was delivered" months late.
+	if (o.State == "completed" || o.State == "delivered") && p.Active() {
+		p.Status, p.StatusText = track.StatusDelivered, aliDoneText[o.State]
+		p.StatusAt = firstNonEmpty(aliLatest(o), p.StatusAt, time.Now().UTC().Format(time.RFC3339))
+		p.DeliveredAt = p.StatusAt
+		p.ExpectedOn, p.ExpectedUntil = "", ""
+		out = append(out, "marks it arrived")
 	}
 	return out
 }
@@ -636,12 +680,21 @@ func (s *Server) aliAdd(ctx context.Context, uid int64, st store.Settings, o tra
 	p.Notes = strings.Join(notes, "\n")
 	now := time.Now().UTC().Format(time.RFC3339)
 	final := said != nil && said.Found && track.Final(said.Status)
+	done := !final && (o.State == "completed" || o.State == "delivered")
 	switch {
 	case final:
 		p.Status, p.StatusText, p.Location, p.StatusAt = said.Status, said.Text, said.Location, firstNonEmpty(said.At, now)
 		if said.Status == track.StatusDelivered {
 			p.DeliveredAt = p.StatusAt
 		}
+	case done:
+		// the latest moment anyone knows of; the carrier's last news when there is some
+		at := aliLatest(o)
+		if said != nil && said.Found && track.ParseTime(said.At).After(track.ParseTime(at)) {
+			at = said.At
+		}
+		p.Status, p.StatusText, p.StatusAt = track.StatusDelivered, aliDoneText[o.State], firstNonEmpty(at, now)
+		p.DeliveredAt = p.StatusAt
 	case o.Number == "":
 		p.StatusText, p.StatusAt = "AliExpress has no tracking number for it yet", now
 	}
@@ -665,7 +718,7 @@ func (s *Server) aliAdd(ctx context.Context, uid int64, st store.Settings, o tra
 		}
 	}
 	switch {
-	case final:
+	case final, done && said != nil && said.Found:
 		_, _ = s.addEvents(ctx, uid, created, "cainiao", said.Events)
 	case said == nil || !said.Found:
 		s.aliSteps(ctx, uid, created, o)
@@ -697,4 +750,20 @@ func firstN(s string, n int) string {
 		return s
 	}
 	return s[:n]
+}
+
+var aliDoneText = map[string]string{"completed": "Completed on AliExpress", "delivered": "Delivered (AliExpress)"}
+
+// aliLatest is the moment of an order's latest AliExpress step, "" without one.
+func aliLatest(o track.AliOrder) string {
+	var last time.Time
+	for _, e := range o.Events {
+		if t := track.ParseTime(e.At); t.After(last) {
+			last = t
+		}
+	}
+	if last.IsZero() {
+		return ""
+	}
+	return last.UTC().Format(time.RFC3339)
 }

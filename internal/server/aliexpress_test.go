@@ -238,3 +238,88 @@ func TestAliExpressPaste(t *testing.T) {
 		t.Errorf("tracking page = %v", tr)
 	}
 }
+
+// An order AliExpress itself calls done, by its codes (never its words),
+// is offered as arrived; so is a parcel whose carrier news stopped long
+// ago, as Cainiao's does at the hand-over to the destination's post.
+func TestAliExpressDone(t *testing.T) {
+	a := newApp(t, nil)
+	ctx := context.Background()
+	uid := a.ids["Alice"]
+	ms := func(ago int) int64 { return time.Now().AddDate(0, 0, -ago).UnixMilli() }
+	at := func(ago int) string { return time.Now().AddDate(0, 0, -ago).UTC().Format(time.RFC3339) }
+	handedOver := func(n string, ago int) *track.Result {
+		return &track.Result{Number: n, Found: true, Status: track.StatusInTransit, Text: "Arrived at linehaul office", At: at(ago),
+			Events: []track.Event{{At: at(ago + 10), Status: track.StatusInTransit, Description: "Departed"}, {At: at(ago), Status: track.StatusInTransit, Description: "Arrived at linehaul office"}}}
+	}
+	a.s.cainiao = &fakeCainiao{res: map[string]*track.Result{
+		"UW930064755KG": handedOver("UW930064755KG", 90), "UW930062003KG": handedOver("UW930062003KG", 90),
+		"UW930002248KG": handedOver("UW930002248KG", 5), "UO255652395DO": handedOver("UO255652395DO", 5),
+	}}
+	pkg := func(n string, codes ...string) []map[string]any {
+		return []map[string]any{{"number": n, "codes": codes}}
+	}
+	page := map[string]any{
+		"orders": []map[string]any{
+			{"order_number": "3075898066656097", "title": "Completed, carrier quiet", "ordered_ms": ms(110), "codes": []string{"FINISH", "COMMON"}},
+			{"order_number": "3075606517026097", "title": "No codes, carrier quiet", "ordered_ms": ms(110)},
+			{"order_number": "3075189641536097", "title": "Package says signed", "ordered_ms": ms(20)},
+			{"order_number": "3072816127586097", "title": "Cancelled", "ordered_ms": ms(20), "codes": []string{"IN_CANCEL"}},
+			{"order_number": "3078307379366097", "title": "On its way", "ordered_ms": ms(10), "codes": []string{"WAIT_BUYER_ACCEPT_GOODS", "TRACKING"}},
+		},
+		"tracking": []map[string]any{
+			{"order_number": "3075898066656097", "packages": pkg("UW930064755KG")},
+			{"order_number": "3075606517026097", "packages": pkg("UW930062003KG")},
+			{"order_number": "3075189641536097", "packages": pkg("UW930002248KG", "SIGN")},
+			{"order_number": "3072816127586097", "packages": []any{}},
+			{"order_number": "3078307379366097", "packages": pkg("UO255652395DO", "LH_ARRIVE")},
+		},
+	}
+	read := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page)
+	rows := aliRows(t, read)
+	want := map[string]struct {
+		tick bool
+		why  string
+	}{
+		"3075898066656097": {false, "Completed on AliExpress"},
+		"3075606517026097": {false, "No news since " + time.Now().AddDate(0, 0, -90).Format("2 Jan 2006")},
+		"3075189641536097": {false, "Already delivered"},
+		"3072816127586097": {false, "Cancelled on AliExpress"},
+		"3078307379366097": {true, "On its way"},
+	}
+	for order, w := range want {
+		if m := rows[order]; m == nil || m["tick"] != w.tick || m["why"] != w.why {
+			t.Errorf("%s = %v, want tick=%v why=%q", order, m, w.tick, w.why)
+		}
+	}
+
+	// ticked anyway, a completed order comes in as arrived, with the carrier's steps
+	var done []any
+	for _, o := range read["orders"].([]any) {
+		if m := o.(map[string]any); m["order_number"] == "3075898066656097" || m["order_number"] == "3078307379366097" {
+			done = append(done, m)
+		}
+	}
+	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": done}); num(res, "added") != 2 {
+		t.Fatalf("import = %v", res)
+	}
+	p, _ := a.st.ParcelByOrder(ctx, uid, "3075898066656097", false)
+	if p == nil || p.Status != track.StatusDelivered || p.StatusText != "Completed on AliExpress" || p.DeliveredAt == "" || track.ParseTime(p.DeliveredAt).After(time.Now().AddDate(0, 0, -89)) {
+		t.Fatalf("completed = %+v", p)
+	}
+	if evs, _ := a.st.ListEvents(ctx, uid, p.ID); len(evs) < 2 {
+		t.Errorf("completed has %d steps", len(evs))
+	}
+
+	// the one on its way completes later: reading again marks it arrived
+	page["orders"].([]map[string]any)[4]["codes"] = []string{"FINISH"}
+	rows = aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page))
+	m := rows["3078307379366097"]
+	if m["action"] != "update" || m["tick"] != true || m["why"] != "marks it arrived" {
+		t.Fatalf("completed later = %v", m)
+	}
+	a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": []any{m}})
+	if p, _ := a.st.ParcelByOrder(ctx, uid, "3078307379366097", false); p == nil || p.Status != track.StatusDelivered || p.StatusText != "Completed on AliExpress" {
+		t.Errorf("after update = %+v", p)
+	}
+}
