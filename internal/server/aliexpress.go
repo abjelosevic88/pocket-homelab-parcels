@@ -107,6 +107,10 @@ type aliView struct {
 	URL         string `json:"url"`
 	// AliExpress has not been asked for this order's tracking number yet
 	WantsTracking bool `json:"wants_tracking"`
+	// Fills: the update gives a parcel that waits for its tracking number
+	// that number. The person chose to follow the order when they added
+	// it, so the page applies it without asking again
+	Fills bool `json:"fills"`
 }
 
 // aliOrders turns what the browser sent into orders, one per package.
@@ -197,6 +201,9 @@ func aliOrders(in aliPage) []track.AliOrder {
 	var out []track.AliOrder
 	for _, o := range base {
 		t, asked := answers[o.Order]
+		if asked && t.Error != "" {
+			o.TrackError = track.Clip(strings.TrimSpace(t.Error), 200)
+		}
 		if !asked || t.Error != "" {
 			out = append(out, o)
 			continue
@@ -576,16 +583,25 @@ func (pl *aliPlanner) plan(o track.AliOrder) aliView {
 		v.CarrierName = firstNonEmpty(o.Service, track.Name("cainiao"))
 	}
 	p := pl.parcel(o)
-	if o.Order != "" && o.Number == "" && !o.Checked && (p == nil || p.TrackingNumber == "" && p.Active()) {
+	// AliExpress is asked only about orders that may still be on their way
+	// (and parcels still waiting for a number): each question is a request
+	// to AliExpress, and asking about every order that is long over, at
+	// every click, gets a person throttled
+	if o.Order != "" && o.Number == "" && !o.Checked && (p == nil && o.State == "" || p != nil && p.TrackingNumber == "" && p.Active()) {
 		v.WantsTracking = true
+	}
+	refused := ""
+	if o.Number == "" && o.TrackError != "" {
+		refused = "AliExpress gave no tracking number (" + o.TrackError + ")"
 	}
 	if p != nil {
 		v.ParcelID, v.ParcelTitle = &p.ID, p.Title
 		cp := *p
 		if changes := pl.s.aliChanges(pl.ctx, pl.uid, &cp, o); len(changes) > 0 {
 			v.Action, v.Tick, v.Why = "update", true, strings.Join(changes, ", ")
+			v.Fills = p.TrackingNumber == "" && cp.TrackingNumber != "" && p.Active()
 		} else {
-			v.Action, v.Why = "same", "Already followed"
+			v.Action, v.Why = "same", firstNonEmpty(refused, "Already followed")
 		}
 		return v
 	}
@@ -602,7 +618,9 @@ func (pl *aliPlanner) plan(o track.AliOrder) aliView {
 		return v
 	case "ended":
 		if o.Number == "" {
-			v.Why = "Order closed on AliExpress"
+			// over: never shipped when AliExpress was asked and has no
+			// number for it; not asked, it may as well have come
+			v.Why = map[bool]string{true: "Order closed on AliExpress", false: "Order over on AliExpress"}[o.Checked]
 			return v
 		}
 		v.Why = "Completed on AliExpress"
@@ -613,7 +631,7 @@ func (pl *aliPlanner) plan(o track.AliOrder) aliView {
 		v.Tick = daysSince(o.OrderedOn) >= 0 && daysSince(o.OrderedOn) <= 30
 		v.Why = "No tracking number yet"
 		if !o.Checked {
-			v.Why = "No tracking number on this page"
+			v.Why = firstNonEmpty(refused, "No tracking number on this page")
 		}
 		return v
 	}

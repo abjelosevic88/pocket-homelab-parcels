@@ -45,6 +45,9 @@ type AliOrder struct {
 	// Checked: AliExpress was asked for this order's tracking number, so an
 	// empty Number means it has none yet, not that nobody looked.
 	Checked bool `json:"checked"`
+	// TrackError: AliExpress was asked and gave an error instead (shown,
+	// so an order without a number says why)
+	TrackError string `json:"track_error,omitempty"`
 	// what AliExpress's own codes say about the order: "completed",
 	// "cancelled", "delivered" (a package's latest step), or nothing
 	State  string     `json:"state"`

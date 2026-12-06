@@ -517,7 +517,7 @@ func TestAliExpressNumberAndItemsLater(t *testing.T) {
 		"events": []map[string]any{{"ms": ms(1), "text": "Arrivé à l'aéroport d'origine", "place": "Shenzhen"}, {"ms": ms(2), "text": "A quitté le centre de tri"}}}}}}}
 	read := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", second)
 	m := aliRows(t, read)["3075555555551097"]
-	if m["action"] != "update" || m["tick"] != true {
+	if m["action"] != "update" || m["tick"] != true || m["fills"] != true {
 		t.Fatalf("second = %v", m)
 	}
 	a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(read)})
@@ -557,5 +557,30 @@ func TestAliExpressNumberAndItemsLater(t *testing.T) {
 	// and the detail page gets them
 	if d := a.ok(a.alice, "GET", fmt.Sprintf("/api/v1/parcels/%d", p.ID), nil); len(d["items"].([]any)) != 2 {
 		t.Errorf("detail items = %v", d["items"])
+	}
+}
+
+// AliExpress is asked only about orders that may still be on their way,
+// and an order it refused to answer for says so.
+func TestAliExpressAsksLess(t *testing.T) {
+	a := newApp(t, nil)
+	a.s.cainiao = &fakeCainiao{res: map[string]*track.Result{}}
+	ms := time.Now().AddDate(0, 0, -5).UnixMilli()
+	page := map[string]any{"orders": []map[string]any{
+		{"order_number": "3076666666661097", "title": "Over", "ordered_ms": ms, "codes": []string{"REPURCHASE", "DELETE"}},
+		{"order_number": "3076666666662097", "title": "Cancelled", "ordered_ms": ms, "codes": []string{"IN_CANCEL"}},
+		{"order_number": "3076666666663097", "title": "Shipped", "ordered_ms": ms, "codes": []string{"TRACKING", "CONFIRM_GOODS"}},
+	}}
+	rows := aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page))
+	if rows["3076666666661097"]["wants_tracking"] == true || rows["3076666666662097"]["wants_tracking"] == true || rows["3076666666663097"]["wants_tracking"] != true {
+		t.Fatalf("asked = %v", rows)
+	}
+	if rows["3076666666661097"]["why"] != "Order over on AliExpress" {
+		t.Errorf("over = %v", rows["3076666666661097"])
+	}
+	page["tracking"] = []map[string]any{{"order_number": "3076666666663097", "packages": []any{}, "error": "FAIL_SYS_USER_VALIDATE::哎哟喂"}}
+	m := aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page))["3076666666663097"]
+	if m["why"] != "AliExpress gave no tracking number (FAIL_SYS_USER_VALIDATE::哎哟喂)" || m["tick"] != true {
+		t.Errorf("refused = %v", m)
 	}
 }

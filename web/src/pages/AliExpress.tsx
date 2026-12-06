@@ -19,7 +19,7 @@ type AliOrder = {
   order_number: string; title: string; store: string; ordered_on: string; price: number | null; currency: string
   tracking_number: string; carrier: string; service: string; package: number; packages: number; checked: boolean; state: string; events: AliEvent[] | null
   carrier_name: string; action: 'add' | 'update' | 'same'; tick: boolean; why: string; status: string; status_text: string; status_at: string
-  parcel_id: number | null; parcel_title: string; url: string; wants_tracking: boolean
+  parcel_id: number | null; parcel_title: string; url: string; wants_tracking: boolean; fills?: boolean
   // the orders the package holds when AliExpress sent several together
   parts: { order_number: string; title: string; store: string }[] | null
 }
@@ -92,7 +92,9 @@ export default function AliExpressImport() {
       let r = await api.post<{ orders: AliOrder[]; seen: Seen; follows: boolean }>(`${V1}/import/aliexpress/read`, page)
       // AliExpress answered after some orders were added: bring those up to date now
       // (their tracking numbers, and the other packages of an order that came in several)
-      const follow = answered ? r.orders.filter(o => o.action !== 'same' && ordersOf(o).some(n => added.current.has(n))) : []
+      // and parcels added earlier that were waiting for their number, even when the
+      // page they were added on was closed before AliExpress answered
+      const follow = answered ? r.orders.filter(o => o.action !== 'same' && (o.fills || ordersOf(o).some(n => added.current.has(n)))) : []
       if (follow.length > 0) {
         try {
           const u = await api.post<{ updated: number; added?: number }>(`${V1}/import/aliexpress`, { orders: follow })
@@ -121,7 +123,9 @@ export default function AliExpressImport() {
     if (!a || !a.page) return
     const page = a.page, got = a.got
     a.page = null; setLookup(null)
-    if (why) setTrouble(why)
+    // every question refused: say so, with AliExpress's own reason
+    const refused = got.length > 0 && got.every(g => g.error) ? String(got[0].error).slice(0, 200) : ''
+    if (why || refused) setTrouble(why || refused)
     read({ ...page, tracking: got }, true)
   }
   const arm = () => { window.clearTimeout(watch.current); watch.current = window.setTimeout(() => finish('no answer from the AliExpress tab'), 150000) }
