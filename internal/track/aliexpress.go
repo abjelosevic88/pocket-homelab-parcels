@@ -1,6 +1,7 @@
 package track
 
 import (
+	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -48,6 +49,92 @@ type AliOrder struct {
 	// "cancelled", "delivered" (a package's latest step), or nothing
 	State  string     `json:"state"`
 	Events []AliEvent `json:"events"` // AliExpress's own steps, kept when no carrier knows the parcel
+	// Parts: the orders the package holds, when AliExpress sent several
+	// orders together under one tracking number (empty for one order)
+	Parts []AliPart `json:"parts"`
+}
+
+// AliPart is one order in a package that holds several.
+type AliPart struct {
+	Order    string `json:"order_number"`
+	Title    string `json:"title"`
+	Store    string `json:"store"`
+	Price    *int64 `json:"price"`
+	Currency string `json:"currency"`
+}
+
+// AliParts are the orders a package holds: its parts, or the order itself.
+func AliParts(o AliOrder) []AliPart {
+	if len(o.Parts) > 0 {
+		return o.Parts
+	}
+	if o.Order == "" {
+		return nil
+	}
+	return []AliPart{{Order: o.Order, Title: o.Title, Store: o.Store, Price: o.Price, Currency: o.Currency}}
+}
+
+// JoinAli makes one package of two orders AliExpress sent under the same
+// tracking number: one parcel, named after what it holds, priced at the
+// sum when both are in the same money.
+func JoinAli(a, b AliOrder) AliOrder {
+	parts := AliParts(a)
+	for _, p := range AliParts(b) {
+		dup := false
+		for _, q := range parts {
+			dup = dup || q.Order == p.Order
+		}
+		if !dup {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) < 2 {
+		return MergeAli(a, b)
+	}
+	a.Parts = parts
+	var titles []string
+	var sum int64
+	priced, cur, store := true, parts[0].Currency, parts[0].Store
+	for _, p := range parts {
+		if p.Title != "" {
+			titles = append(titles, p.Title)
+		}
+		if p.Price == nil || p.Currency != cur {
+			priced = false
+		} else {
+			sum += *p.Price
+		}
+		if p.Store != store {
+			store = ""
+		}
+	}
+	switch {
+	case len(titles) == 2:
+		a.Title = Clip(titles[0], 90) + " + " + Clip(titles[1], 90)
+	case len(titles) > 2:
+		a.Title = fmt.Sprintf("%s + %d more", Clip(titles[0], 150), len(titles)-1)
+	}
+	a.Price, a.Currency, a.Store = nil, "", store
+	if priced {
+		a.Price, a.Currency = &sum, cur
+	}
+	if b.OrderedOn != "" && (a.OrderedOn == "" || b.OrderedOn < a.OrderedOn) {
+		a.OrderedOn = b.OrderedOn
+	}
+	if len(b.Events) > len(a.Events) {
+		a.Events = b.Events
+	}
+	if a.Service == "" {
+		a.Service = b.Service
+	}
+	// the package arrived when either order says so
+	if a.State == "" || b.State == "completed" || b.State == "delivered" {
+		if b.State != "" {
+			a.State = b.State
+		}
+	}
+	a.Checked = a.Checked && b.Checked
+	return a
 }
 
 // AliEvent is one step on AliExpress's tracking page.

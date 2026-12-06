@@ -217,7 +217,20 @@ func aliOrders(in aliPage) []track.AliOrder {
 			out = append(out, pk[i])
 		}
 	}
-	return out
+	// several orders sent together under one tracking number are one parcel
+	var joined []track.AliOrder
+	byNumber := map[string]int{}
+	for _, o := range out {
+		if i, ok := byNumber[o.Number]; ok && o.Number != "" {
+			joined[i] = track.JoinAli(joined[i], o)
+			continue
+		}
+		if o.Number != "" {
+			byNumber[o.Number] = len(joined)
+		}
+		joined = append(joined, o)
+	}
+	return joined
 }
 
 // msTime is a moment given in milliseconds, zero when it is not a moment
@@ -381,6 +394,22 @@ func cleanAli(o track.AliOrder) (track.AliOrder, bool) {
 		evs = append(evs, e)
 	}
 	o.Events = evs
+	var parts []track.AliPart
+	for _, q := range o.Parts {
+		q.Order = strings.TrimSpace(q.Order)
+		if !aliOrderNumber.MatchString(q.Order) || len(parts) >= 20 {
+			continue
+		}
+		q.Title, q.Store, q.Currency = strings.TrimSpace(track.Clip(q.Title, 200)), strings.TrimSpace(track.Clip(q.Store, 120)), cleanCurrency(q.Currency)
+		if q.Price != nil && *q.Price < 0 {
+			q.Price = nil
+		}
+		parts = append(parts, q)
+	}
+	o.Parts = nil
+	if len(parts) > 1 {
+		o.Parts = parts
+	}
 	return o, true
 }
 
@@ -450,7 +479,13 @@ func (pl *aliPlanner) parcel(o track.AliOrder) *store.Parcel {
 		}
 	}
 	var other *store.Parcel
-	ps := pl.parcelsOf(o.Order)
+	var ps []store.Parcel
+	for _, q := range track.AliParts(o) {
+		ps = append(ps, pl.parcelsOf(q.Order)...)
+	}
+	if len(ps) == 0 {
+		ps = pl.parcelsOf(o.Order)
+	}
 	for i := range ps {
 		p := &ps[i]
 		if pl.claimed[p.ID] || p.TrackingNumber != "" && pl.numbers[p.TrackingNumber] {
@@ -597,6 +632,34 @@ func (s *Server) aliChanges(ctx context.Context, uid int64, p *store.Parcel, o t
 	if s.aliNews(ctx, uid, p, o) {
 		out = append(out, "new steps")
 	}
+	// orders sent in the same package that the parcel does not name yet
+	if parts := o.Parts; len(parts) > 1 {
+		var missing []string
+		for _, q := range parts {
+			if q.Order != p.OrderNumber && !strings.Contains(p.Notes, q.Order) {
+				missing = append(missing, q.Order)
+			}
+		}
+		if len(missing) > 0 {
+			block := aliNotes(o)
+			if aliOwnNotes(p.Notes) {
+				p.Notes = block
+			} else {
+				p.Notes = strings.TrimSpace(p.Notes) + "\n\n" + block
+			}
+			// a name Parcels gave becomes the name of everything in it
+			for _, q := range parts {
+				if q.Title != "" && p.Title == q.Title && o.Title != "" {
+					p.Title = o.Title
+					break
+				}
+			}
+			if o.Price != nil && p.Price != nil && parts[0].Price != nil && *p.Price == *parts[0].Price {
+				p.Price = o.Price
+			}
+			out = append(out, fmt.Sprintf("%s sent in the same package (%s)", map[bool]string{true: "the order", false: "the orders"}[len(missing) == 1], strings.Join(missing, ", ")))
+		}
+	}
 	// AliExpress says the order is done: the parcel arrived. Its own codes
 	// say so, not words; nobody is told it "was delivered" months late.
 	state := o.State
@@ -690,14 +753,7 @@ func (s *Server) aliAdd(ctx context.Context, uid int64, st store.Settings, o tra
 			p.ExternalID = o.Order + "/" + firstNonEmpty(o.Number, fmt.Sprint(time.Now().UnixNano()))
 		}
 	}
-	var notes []string
-	if o.Store != "" {
-		notes = append(notes, "AliExpress store: "+o.Store)
-	}
-	if o.Service != "" {
-		notes = append(notes, "Shipped with: "+o.Service)
-	}
-	p.Notes = strings.Join(notes, "\n")
+	p.Notes = aliNotes(o)
 	now := time.Now().UTC().Format(time.RFC3339)
 	final := said != nil && said.Found && track.Final(said.Status)
 	if o.State == "ended" && o.Number != "" {
@@ -743,6 +799,7 @@ func (s *Server) aliAdd(ctx context.Context, uid int64, st store.Settings, o tra
 			_, _ = s.addEvents(ctx, uid, created, "aliexpress", []track.Event{{At: t.Add(12 * time.Hour).UTC().Format(time.RFC3339), Status: track.StatusPending, Description: desc}})
 		}
 	}
+	s.aliFold(ctx, uid, created, o)
 	switch {
 	case final, done && said != nil && said.Found:
 		_, _ = s.addEvents(ctx, uid, created, "cainiao", said.Events)
@@ -765,6 +822,7 @@ func (s *Server) aliUpdate(ctx context.Context, uid int64, st store.Settings, p 
 		return false
 	}
 	s.aliSteps(ctx, uid, p, o)
+	s.aliFold(ctx, uid, p, o)
 	if p.TrackingNumber != before.TrackingNumber && p.Provider != "" {
 		s.checkSoon(uid, p.ID)
 	}
@@ -792,4 +850,62 @@ func aliLatest(o track.AliOrder) string {
 		return ""
 	}
 	return last.UTC().Format(time.RFC3339)
+}
+
+// aliNotes are the notes a parcel from AliExpress starts with: where it
+// came from, and what is in it when it holds several orders.
+func aliNotes(o track.AliOrder) string {
+	var notes []string
+	if len(o.Parts) > 1 {
+		notes = append(notes, fmt.Sprintf("In this package: %d AliExpress orders, sent together", len(o.Parts)))
+		for _, p := range o.Parts {
+			line := "• " + firstNonEmpty(track.Clip(p.Title, 160), "Order") + " — order " + p.Order
+			if p.Store != "" {
+				line += ", " + p.Store
+			}
+			if p.Price != nil {
+				line += fmt.Sprintf(", %s %d.%02d", firstNonEmpty(p.Currency, "USD"), *p.Price/100, *p.Price%100)
+			}
+			notes = append(notes, line)
+		}
+	} else if o.Store != "" {
+		notes = append(notes, "AliExpress store: "+o.Store)
+	}
+	if o.Service != "" {
+		notes = append(notes, "Shipped with: "+o.Service)
+	}
+	return strings.Join(notes, "\n")
+}
+
+// aliOwnNotes reports whether notes are only what Parcels wrote, so they
+// may be written again.
+func aliOwnNotes(notes string) bool {
+	for _, l := range strings.Split(notes, "\n") {
+		if l != "" && !strings.HasPrefix(l, "AliExpress store: ") && !strings.HasPrefix(l, "Shipped with: ") && !strings.HasPrefix(l, "In this package: ") && !strings.HasPrefix(l, "• ") {
+			return false
+		}
+	}
+	return true
+}
+
+// aliFold moves the orders of a package that waited in parcels of their
+// own (no tracking number yet) into the package's parcel: those parcels
+// leave the list and are kept in the archive, saying where they went.
+func (s *Server) aliFold(ctx context.Context, uid int64, keep *store.Parcel, o track.AliOrder) {
+	if len(o.Parts) < 2 {
+		return
+	}
+	for _, q := range o.Parts {
+		ps, _ := s.store.ParcelsByOrder(ctx, uid, q.Order)
+		for i := range ps {
+			x := &ps[i]
+			if x.ID == keep.ID || x.TrackingNumber != "" || !x.Active() || x.Archived || x.Source != "aliexpress" {
+				continue
+			}
+			x.Archived, x.StatusText = true, "Sent together with other orders: see "+keep.Title
+			if err := s.store.UpdateParcel(ctx, uid, x); err != nil {
+				s.log.Debug("aliexpress: fold", "parcel", x.ID, "err", err)
+			}
+		}
+	}
 }

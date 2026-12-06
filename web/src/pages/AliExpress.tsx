@@ -20,6 +20,8 @@ type AliOrder = {
   tracking_number: string; carrier: string; service: string; package: number; packages: number; checked: boolean; state: string; events: AliEvent[] | null
   carrier_name: string; action: 'add' | 'update' | 'same'; tick: boolean; why: string; status: string; status_text: string; status_at: string
   parcel_id: number | null; parcel_title: string; url: string; wants_tracking: boolean
+  // the orders the package holds when AliExpress sent several together
+  parts: { order_number: string; title: string; store: string }[] | null
 }
 // an order as the AliExpress page holds it, and what AliExpress answered about its packages
 type PageOrder = { order_number: string; [k: string]: unknown }
@@ -72,16 +74,34 @@ export default function AliExpressImport() {
   const watch = useRef(0)
   const bm = useMemo(() => bookmarklet(window.location.origin), [])
   const keyOf = (o: AliOrder) => `${o.order_number}#${o.tracking_number}`
+  // ticks the person changed, by order: kept when the list refreshes as
+  // tracking numbers arrive
+  const touched = useRef<Map<string, boolean>>(new Map())
+  // orders added while AliExpress was still being asked: what it answers
+  // afterwards (their tracking numbers) goes into them without asking again
+  const added = useRef<Set<string>>(new Set())
+  const ordersOf = (o: AliOrder) => (o.parts && o.parts.length > 1 ? o.parts.map(p => p.order_number) : [o.order_number])
 
   // React will not render a javascript: link, so it is set by hand
   useEffect(() => { link.current?.setAttribute('href', bm) }, [bm])
 
-  const read = async (page: Page) => {
-    setReading(true); setDone(null); setLast(page)
+  const read = async (page: Page, answered = false) => {
+    setReading(true); setLast(page)
+    if (!answered) setDone(null)
     try {
-      const r = await api.post<{ orders: AliOrder[]; seen: Seen; follows: boolean }>(`${V1}/import/aliexpress/read`, page)
+      let r = await api.post<{ orders: AliOrder[]; seen: Seen; follows: boolean }>(`${V1}/import/aliexpress/read`, page)
+      // AliExpress answered after some orders were added: bring those up to date now
+      // (their tracking numbers, and the other packages of an order that came in several)
+      const follow = answered ? r.orders.filter(o => o.action !== 'same' && ordersOf(o).some(n => added.current.has(n))) : []
+      if (follow.length > 0) {
+        try {
+          const u = await api.post<{ updated: number; added?: number }>(`${V1}/import/aliexpress`, { orders: follow })
+          if (u.updated + (u.added || 0) > 0) { toast(`Tracking numbers added to ${plural(u.updated + (u.added || 0), 'parcel')}`); announceChange() }
+          r = await api.post<{ orders: AliOrder[]; seen: Seen; follows: boolean }>(`${V1}/import/aliexpress/read`, page)
+        } catch (e) { toast(errMsg(e), 'err') }
+      }
       setOrders(r.orders); setSeen(r.seen || null); setFollows(r.follows !== false)
-      setPicked(new Set(r.orders.filter(o => o.tick).map(keyOf)))
+      setPicked(new Set(r.orders.filter(o => { const t = touched.current.get(o.order_number); return t === undefined ? o.tick : t }).map(keyOf)))
       if (r.orders.length === 0) toast('No AliExpress orders on that page', 'err')
       // orders without a tracking number: ask AliExpress, in its own tab, once per page
       const want = r.orders.filter(o => o.wants_tracking).map(o => o.order_number)
@@ -102,7 +122,7 @@ export default function AliExpressImport() {
     const page = a.page, got = a.got
     a.page = null; setLookup(null)
     if (why) setTrouble(why)
-    read({ ...page, tracking: got })
+    read({ ...page, tracking: got }, true)
   }
   const arm = () => { window.clearTimeout(watch.current); watch.current = window.setTimeout(() => finish('no answer from the AliExpress tab'), 150000) }
 
@@ -159,12 +179,18 @@ export default function AliExpressImport() {
     setSaving(true)
     try {
       const r = await api.post<{ added: number; updated: number; unchanged: number; skipped: number; parcels: number[] }>(`${V1}/import/aliexpress`, { orders: chosen })
+      chosen.forEach(o => ordersOf(o).forEach(n => added.current.add(n)))
       setDone(r); setOrders(null); setPaste(''); setOldBookmark(false); setTrouble('')
       toast(r.added + r.updated === 0 ? 'Nothing new' : [r.added && `Added ${plural(r.added, 'parcel')}`, r.updated && `updated ${plural(r.updated, 'parcel')}`].filter(Boolean).join(', '))
       announceChange()
     } catch (e) { toast(errMsg(e), 'err') } finally { setSaving(false) }
   }
-  const toggle = (o: AliOrder) => setPicked(s => { const n = new Set(s); const k = keyOf(o); if (n.has(k)) n.delete(k); else n.add(k); return n })
+  const toggle = (o: AliOrder) => setPicked(s => {
+    const n = new Set(s), k = keyOf(o), on = !n.has(k)
+    if (on) n.add(k); else n.delete(k)
+    touched.current.set(o.order_number, on)
+    return n
+  })
   const copyReport = async () => {
     if (!last) return
     const text = report(last, seen, ali.current?.diag ?? null, orders || [])
@@ -184,7 +210,7 @@ export default function AliExpressImport() {
       </div></div>}
 
       {waiting && !orders && <div className="callout"><Icon name="search" size={15} /><div>Reading your orders on AliExpress…</div></div>}
-      {lookup && <div className="callout"><Icon name="search" size={15} /><div>Asking AliExpress for tracking numbers: {lookup.got} of {lookup.total}. Keep the AliExpress tab open; the list updates when it is done.</div></div>}
+      {lookup && <div className="callout"><Icon name="search" size={15} /><div>Getting tracking numbers from AliExpress: {lookup.got} of {lookup.total}. {done ? 'They go into the parcels you just added by themselves.' : 'You can add your orders now: numbers that arrive afterwards go into them by themselves.'} Keep the AliExpress tab open until this is done.</div></div>}
       {oldBookmark && <div className="callout warn"><Icon name="alert" size={15} /><div>That was the bookmark from an older Pocket Parcels. It still reads the page, but it cannot get tracking numbers. Delete it and drag the button below to your bookmarks bar instead; this is the last time, the new one updates itself.</div></div>}
       {trouble && <div className="callout warn"><Icon name="alert" size={15} /><div>
         {signedOut ? 'AliExpress says you are not signed in, so it gave no tracking numbers. Sign in on AliExpress and click the bookmark again.' : 'AliExpress stopped answering before every tracking number was there. Wait a little, reload My orders and click the bookmark again; what is here already is kept.'}
@@ -193,8 +219,8 @@ export default function AliExpressImport() {
 
       {orders && orders.length > 0 ? (
         <Card flush title={`${plural(orders.length, 'parcel')} on the page`} sub="Ticked ones are added or brought up to date. Parcels that already arrived are left unticked; tick them to keep a record."
-          actions={<button type="button" className="btn primary" disabled={saving || reading || !!lookup || chosen.length === 0} onClick={save}>
-            <Icon name="plus" size={15} />{lookup ? 'Getting tracking numbers…' : chosen.length === 0 ? 'Nothing to do' : [adds && `Add ${adds}`, updates && `Update ${updates}`].filter(Boolean).join(' · ')}</button>}>
+          actions={<button type="button" className="btn primary" disabled={saving || reading || chosen.length === 0} onClick={save}>
+            <Icon name="plus" size={15} />{chosen.length === 0 ? 'Nothing to do' : [adds && `Add ${adds}`, updates && `Update ${updates}`].filter(Boolean).join(' · ')}</button>}>
           <div className="list">{orders.map(o => {
             const k = keyOf(o), can = o.action !== 'same'
             const says = o.status_text ? `${o.status_text}${o.status_at ? ` (${fmtDate(o.status_at.slice(0, 10))})` : ''}` : ''
@@ -203,7 +229,7 @@ export default function AliExpressImport() {
                 <input type="checkbox" className="ali-check" checked={can && picked.has(k)} disabled={!can} onChange={() => toggle(o)} />
                 <div className="grow row-main">
                   <span className="row-title"><span className="ellipsis">{o.title || o.parcel_title || `Order ${o.order_number}`}{o.packages > 1 ? ` (package ${o.package} of ${o.packages})` : ''}</span></span>
-                  <span className="muted small ellipsis">{[o.store, o.order_number && `Order ${o.order_number}`, o.ordered_on && fmtDate(o.ordered_on), o.price != null && o.package <= 1 && money(o.price, o.currency || 'USD')].filter(Boolean).join(' · ')}</span>
+                  <span className="muted small ellipsis">{[o.store, o.parts && o.parts.length > 1 ? `${o.parts.length} orders sent together: ${o.parts.map(p => p.order_number).join(', ')}` : o.order_number && `Order ${o.order_number}`, o.ordered_on && fmtDate(o.ordered_on), o.price != null && o.package <= 1 && money(o.price, o.currency || 'USD')].filter(Boolean).join(' · ')}</span>
                   <span className="small ellipsis find-meta">
                     <span className={`badge ${o.action === 'add' ? (o.tick ? 'accent' : '') : o.action === 'update' ? 'ok' : ''}`}>{o.action === 'add' ? 'New' : o.action === 'update' ? 'Update' : 'Here'}</span>
                     <span className="muted"> {o.action === 'update' ? (/^(marks|closes)/.test(o.why) ? o.why.charAt(0).toUpperCase() + o.why.slice(1) : `Adds ${o.why}`) : o.why}{says ? ` · ${says}` : ''}</span>

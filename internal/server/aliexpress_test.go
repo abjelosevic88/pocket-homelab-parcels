@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -378,5 +379,92 @@ func TestAliExpressEndedLater(t *testing.T) {
 		if m["action"] != "same" {
 			t.Errorf("third read %s = %v", k, m)
 		}
+	}
+}
+
+// AliExpress often sends several orders in one package, under one tracking
+// number: that is one parcel, named after what it holds, and no order is lost.
+func TestAliExpressSharedPackage(t *testing.T) {
+	a := newApp(t, nil)
+	ctx := context.Background()
+	uid := a.ids["Alice"]
+	a.s.cainiao = &fakeCainiao{res: map[string]*track.Result{}}
+	ms := time.Now().AddDate(0, 0, -6).UnixMilli()
+	box := func(order string) map[string]any {
+		return map[string]any{"order_number": order, "packages": []map[string]any{{"number": "CAINIAO123456789012"}}}
+	}
+	page := map[string]any{
+		"orders": []map[string]any{
+			{"order_number": "3073333333331097", "title": "Screwdriver", "store": "Tools Store", "total": "US $3.10", "currency": "USD", "ordered_ms": ms, "codes": []string{"TRACKING", "CONFIRM_GOODS"}},
+			{"order_number": "3073333333332097", "title": "Bits set", "store": "Bits Store", "total": "US $1.25", "currency": "USD", "ordered_ms": ms, "codes": []string{"TRACKING", "CONFIRM_GOODS"}},
+			{"order_number": "3073333333333097", "title": "Lamp", "total": "US $9.00", "ordered_ms": ms, "codes": []string{"MODIFY_ADDRESS"}},
+		},
+		"tracking": []map[string]any{box("3073333333331097"), box("3073333333332097"), {"order_number": "3073333333333097", "packages": []any{}}},
+	}
+	read := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page)
+	if n := len(read["orders"].([]any)); n != 2 {
+		t.Fatalf("want 2 rows (one package + the lamp), got %d: %v", n, read["orders"])
+	}
+	m := aliRows(t, read)["3073333333331097"]
+	if m == nil || m["title"] != "Screwdriver + Bits set" || num(m, "price") != 435 || m["tick"] != true || len(m["parts"].([]any)) != 2 {
+		t.Fatalf("package = %v", m)
+	}
+	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(read)}); num(res, "added") != 2 {
+		t.Fatalf("import = %v", res)
+	}
+	p, err := a.st.ParcelByNumber(ctx, uid, "CAINIAO123456789012")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Title != "Screwdriver + Bits set" || p.Price == nil || *p.Price != 435 || !strings.Contains(p.Notes, "3073333333332097") || !strings.Contains(p.Notes, "Bits Store") {
+		t.Errorf("parcel = %+v", p)
+	}
+	for k, m := range aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page)) {
+		if m["action"] != "same" {
+			t.Errorf("again %s = %v", k, m)
+		}
+	}
+}
+
+// Imported before Parcels knew packages could be shared: the parcel holds
+// the first order only. Reading again adds the other order to it, and the
+// other order's own parcel, waiting for a number, leaves the list.
+func TestAliExpressSharedPackageLater(t *testing.T) {
+	a := newApp(t, nil)
+	ctx := context.Background()
+	uid := a.ids["Alice"]
+	a.s.cainiao = &fakeCainiao{res: map[string]*track.Result{}}
+	ms := time.Now().AddDate(0, 0, -6).UnixMilli()
+	one := map[string]any{"order_number": "3074444444441097", "title": "Screwdriver", "store": "Tools Store", "total": "US $3.10", "ordered_ms": ms}
+	two := map[string]any{"order_number": "3074444444442097", "title": "Bits set", "store": "Bits Store", "total": "US $1.25", "ordered_ms": ms}
+	// first the two orders apart: one shipped, one waiting
+	first := map[string]any{"orders": []map[string]any{one, two}, "tracking": []map[string]any{
+		{"order_number": "3074444444441097", "packages": []map[string]any{{"number": "CAINIAO123456789012"}}},
+		{"order_number": "3074444444442097", "packages": []any{}},
+	}}
+	if res := a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", first))}); num(res, "added") != 2 {
+		t.Fatalf("first = %v", res)
+	}
+	// now AliExpress gives the second order the same number
+	second := map[string]any{"orders": []map[string]any{one, two}, "tracking": []map[string]any{
+		{"order_number": "3074444444441097", "packages": []map[string]any{{"number": "CAINIAO123456789012"}}},
+		{"order_number": "3074444444442097", "packages": []map[string]any{{"number": "CAINIAO123456789012"}}},
+	}}
+	read := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", second)
+	rows := aliRows(t, read)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %v", rows)
+	}
+	m := rows["3074444444441097"]
+	if m["action"] != "update" || m["tick"] != true || m["why"] != "the order sent in the same package (3074444444442097)" {
+		t.Fatalf("row = %v", m)
+	}
+	a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(read)})
+	p, _ := a.st.ParcelByNumber(ctx, uid, "CAINIAO123456789012")
+	if p == nil || p.Title != "Screwdriver + Bits set" || !strings.Contains(p.Notes, "3074444444442097") {
+		t.Errorf("parcel = %+v", p)
+	}
+	if w, _ := a.st.ParcelByOrder(ctx, uid, "3074444444442097", true); w == nil || !w.Archived {
+		t.Errorf("waiting parcel = %+v", w)
 	}
 }
