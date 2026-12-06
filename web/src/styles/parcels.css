@@ -162,7 +162,7 @@ a.list-row:hover, .list-row:has(> a.row-main:hover) { background: var(--hover); 
 .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0; background: var(--surface-2); color: var(--text-2); }
 
 /* a page about one thing */
-.detail-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.detail-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-width: 0; }
 .detail-head h1 { display: flex; align-items: center; gap: 8px; margin: 0; }
 .detail-head p { margin: 2px 0 0; }
 .detail-ico { width: 46px; height: 46px; border-radius: 13px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent-ink); flex-shrink: 0; }
