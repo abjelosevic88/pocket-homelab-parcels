@@ -267,4 +267,7 @@ type Item struct {
 	Image    string `json:"image_url"`
 	URL      string `json:"url"`
 	Service  string `json:"service"` // how its package travels
+	// Paid: what its whole order cost, after coupons (Price is the line's
+	// price before them)
+	Paid *int64 `json:"order_paid"`
 }

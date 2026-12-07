@@ -121,12 +121,16 @@ function ItemPicture({ src }: { src: string }) {
 // What the parcel holds, item by item, under the order each came in (a
 // package AliExpress sent for several orders holds several).
 function Contents({ items, shop }: { items: ParcelItem[]; shop: string }) {
-  const orders: { order: string; store: string; items: ParcelItem[] }[] = []
+  const orders: { order: string; store: string; paid: number | null; currency: string; items: ParcelItem[] }[] = []
   for (const it of items) {
     let g = orders.find(o => o.order === it.order_number)
-    if (!g) { g = { order: it.order_number, store: it.store, items: [] }; orders.push(g) }
+    if (!g) { g = { order: it.order_number, store: it.store, paid: it.order_paid ?? null, currency: it.currency || 'USD', items: [] }; orders.push(g) }
     g.items.push(it)
   }
+  // AliExpress gives each item's price before coupons and the order's total after
+  // them: when they differ, the item prices are marked as such
+  const listed = (g: typeof orders[number]) => g.items.reduce((n, it) => n + (it.price ?? 0) * Math.max(1, it.quantity), 0)
+  const discounted = orders.some(g => g.paid != null && g.items.some(it => it.price != null) && listed(g) !== g.paid)
   const count = items.reduce((n, it) => n + Math.max(1, it.quantity), 0)
   const services = [...new Set(items.map(it => it.service || '').filter(Boolean))]
   const orderURL = (n: string) => shop === 'AliExpress' && /^\d{12,20}$/.test(n) ? `https://www.aliexpress.com/p/order/detail.html?orderId=${n}` : ''
@@ -137,6 +141,7 @@ function Contents({ items, shop }: { items: ParcelItem[]; shop: string }) {
           {(g.order || g.store) && <div className="contents-head muted small">
             {g.store && <span className="contents-store">{g.store}</span>}
             {g.order && (orderURL(g.order) ? <a href={orderURL(g.order)} target="_blank" rel="noreferrer noopener" className="mono">Order {g.order}</a> : <span className="mono">Order {g.order}</span>)}
+            {g.paid != null && <span className="contents-paid">Paid {money(g.paid, g.currency)}</span>}
           </div>}
           <ul className="contents-list">
             {g.items.map(it => (
@@ -146,7 +151,7 @@ function Contents({ items, shop }: { items: ParcelItem[]; shop: string }) {
                   {it.url ? <a href={it.url} target="_blank" rel="noreferrer noopener" className="contents-title">{it.title}</a> : <span className="contents-title">{it.title}</span>}
                   {it.variant && <span className="muted small">{it.variant}</span>}
                 </div>
-                <div className="contents-price small">
+                <div className={`contents-price small ${discounted ? 'muted' : ''}`} title={discounted ? 'Price on AliExpress before coupons and discounts' : undefined}>
                   {it.price != null && <span>{money(it.price, it.currency || 'USD')}</span>}
                   {it.quantity > 1 || it.price != null ? <span className="muted"> ×{it.quantity}</span> : null}
                 </div>
@@ -155,7 +160,10 @@ function Contents({ items, shop }: { items: ParcelItem[]; shop: string }) {
           </ul>
         </div>
       ))}
-      {services.length > 0 && <div className="contents-service muted small">Shipped with {services.join(', ')}</div>}
+      {(services.length > 0 || discounted) && <div className="contents-service muted small">
+        {discounted && <div>Item prices are before coupons and discounts; Paid is what each order cost.</div>}
+        {services.length > 0 && <div>Shipped with {services.join(', ')}</div>}
+      </div>}
     </Card>
   )
 }

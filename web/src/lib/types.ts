@@ -30,7 +30,7 @@ export interface ParcelEvent { id: number; parcel_id: number; at: string; status
 export interface Attachment { id: number; parcel_id: number; kind: 'document' | 'url'; ref: number | null; url: string; title: string; created_at: string }
 
 // one thing a parcel holds, as the shop listed it
-export interface ParcelItem { id: number; parcel_id: number; order_number: string; store: string; title: string; variant: string; quantity: number; price: number | null; currency: string; image_url: string; url: string; service?: string }
+export interface ParcelItem { id: number; parcel_id: number; order_number: string; store: string; title: string; variant: string; quantity: number; price: number | null; currency: string; image_url: string; url: string; service?: string; order_paid?: number | null }
 export interface Parcel {
   id: number; title: string; tracking_number: string; carrier: string; direction: 'in' | 'out'; shop: string; order_number: string; ordered_on: string
   price: number | null; extra_cost: number | null; currency: string

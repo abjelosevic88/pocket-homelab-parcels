@@ -747,10 +747,18 @@ func (s *Server) aliChanges(ctx context.Context, uid int64, p *store.Parcel, o t
 					break
 				}
 			}
-			if o.Price != nil && p.Price != nil && parts[0].Price != nil && *p.Price == *parts[0].Price {
-				p.Price = o.Price
-			}
 			out = append(out, fmt.Sprintf("%s sent in the same package (%s)", map[bool]string{true: "the order", false: "the orders"}[len(missing) == 1], strings.Join(missing, ", ")))
+		}
+		// a package of several orders costs what they cost together: the
+		// price of its own order (what it was added with) becomes the sum
+		for _, q := range parts {
+			if q.Order == p.OrderNumber && o.Price != nil && p.Price != nil && q.Price != nil && *p.Price == *q.Price && *o.Price != *p.Price && o.Currency == q.Currency {
+				p.Price = o.Price
+				if len(missing) == 0 {
+					out = append(out, "the price of everything in it")
+				}
+				break
+			}
 		}
 	}
 	if newItems && len(missing) == 0 {
@@ -1015,11 +1023,13 @@ func safeLink(s string) string {
 func aliItemsNow(have []store.Item, o track.AliOrder) ([]store.Item, bool) {
 	held := map[string][]store.Item{}
 	service := map[string]string{}
+	paid := map[string]bool{}
 	for _, it := range have {
 		held[it.Order] = append(held[it.Order], it)
 		if it.Service != "" {
 			service[it.Order] = it.Service
 		}
+		paid[it.Order] = paid[it.Order] || it.Paid != nil
 	}
 	var out []store.Item
 	changed := false
@@ -1030,6 +1040,9 @@ func aliItemsNow(have []store.Item, o track.AliOrder) ([]store.Item, bool) {
 		case !holds:
 			changed = true
 		case it.Service != "" && it.Service != service[it.Order]:
+			changed = true
+		case it.Paid != nil && !paid[it.Order] && len(o.Items) > 0:
+			// what the order cost, for items kept before it was
 			changed = true
 		}
 		if it.Service == "" {
@@ -1057,8 +1070,17 @@ func aliItemsNow(have []store.Item, o track.AliOrder) ([]store.Item, bool) {
 // store and price.
 func aliItems(o track.AliOrder) []store.Item {
 	out := make([]store.Item, 0, len(o.Items))
+	paid := map[string]track.AliPart{}
+	for _, q := range track.AliParts(o) {
+		paid[q.Order] = q
+	}
 	for _, it := range o.Items {
-		out = append(out, store.Item{Order: it.Order, Store: it.Store, Title: it.Title, Variant: it.Variant, Quantity: it.Quantity, Price: it.Price, Currency: it.Currency, Image: it.Image, URL: it.URL, Service: o.Service})
+		x := store.Item{Order: it.Order, Store: it.Store, Title: it.Title, Variant: it.Variant, Quantity: it.Quantity, Price: it.Price, Currency: it.Currency, Image: it.Image, URL: it.URL, Service: o.Service}
+		if q, ok := paid[it.Order]; ok && q.Price != nil && (it.Currency == "" || q.Currency == "" || it.Currency == q.Currency) {
+			v := *q.Price
+			x.Paid = &v
+		}
+		out = append(out, x)
 	}
 	if len(out) == 0 {
 		for _, q := range track.AliParts(o) {

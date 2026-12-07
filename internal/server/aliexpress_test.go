@@ -500,7 +500,7 @@ func TestAliExpressNumberAndItemsLater(t *testing.T) {
 	items, _ := a.st.ListItems(ctx, uid, p.ID)
 	if len(items) != 2 || items[0].Title != "SLWF-08 HDMI-CEC controller" || items[0].Variant != "Board only" || items[0].Image != "https://ae01.alicdn.com/kf/S1.jpg" ||
 		items[0].URL != "https://www.aliexpress.com/item/1005001.html" || items[0].Price == nil || *items[0].Price != 1240 || items[0].Currency != "CAD" || items[0].Store != "Smlight Store" ||
-		items[1].Quantity != 2 || items[1].Image != "" || items[1].URL != "" {
+		items[1].Quantity != 2 || items[1].Image != "" || items[1].URL != "" || items[0].Paid == nil || *items[0].Paid != 1663 || *items[1].Paid != 1663 {
 		t.Fatalf("items = %+v", items)
 	}
 	if p.Notes != "" {
@@ -584,3 +584,45 @@ func TestAliExpressAsksLess(t *testing.T) {
 		t.Errorf("refused = %v", m)
 	}
 }
+
+// The package's parcel was added for the second of its orders: it still
+// ends up priced at what both orders cost.
+func TestAliExpressSharedPackagePrice(t *testing.T) {
+	a := newApp(t, nil)
+	ctx := context.Background()
+	uid := a.ids["Alice"]
+	a.s.cainiao = &fakeCainiao{res: map[string]*track.Result{}}
+	ms := time.Now().AddDate(0, 0, -6).UnixMilli()
+	one := map[string]any{"order_number": "3074444444441097", "title": "Screwdriver", "total": "US $3.10", "ordered_ms": ms}
+	two := map[string]any{"order_number": "3074444444442097", "title": "Bits set", "total": "US $1.25", "ordered_ms": ms}
+	first := map[string]any{"orders": []map[string]any{one, two}, "tracking": []map[string]any{
+		{"order_number": "3074444444441097", "packages": []any{}},
+		{"order_number": "3074444444442097", "packages": []map[string]any{{"number": "CAINIAO123456789012"}}},
+	}}
+	a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", first))})
+	second := map[string]any{"orders": []map[string]any{one, two}, "tracking": []map[string]any{
+		{"order_number": "3074444444441097", "packages": []map[string]any{{"number": "CAINIAO123456789012"}}},
+		{"order_number": "3074444444442097", "packages": []map[string]any{{"number": "CAINIAO123456789012"}}},
+	}}
+	a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", second))})
+	p, _ := a.st.ParcelByNumber(ctx, uid, "CAINIAO123456789012")
+	if p == nil || p.Price == nil || *p.Price != 435 || p.OrderNumber != "3074444444442097" {
+		t.Fatalf("parcel = %+v", p)
+	}
+	if w, _ := a.st.ParcelByOrder(ctx, uid, "3074444444441097", true); w == nil || !w.Archived {
+		t.Errorf("waiting parcel = %+v", w)
+	}
+	// a package merged before this fix, priced at one order: reading heals it
+	p.Price = ptr64(125)
+	_ = a.st.UpdateParcel(ctx, uid, p)
+	read := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", second)
+	if m := aliRows(t, read)["3074444444441097"]; m["why"] != "the price of everything in it" || m["fills"] == true {
+		t.Fatalf("heal row = %v", m)
+	}
+	a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(read)})
+	if p, _ = a.st.ParcelByNumber(ctx, uid, "CAINIAO123456789012"); *p.Price != 435 {
+		t.Errorf("healed price = %d", *p.Price)
+	}
+}
+
+func ptr64(v int64) *int64 { return &v }

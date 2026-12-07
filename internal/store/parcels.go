@@ -698,7 +698,7 @@ func (s *Store) DeleteAttachment(ctx context.Context, uid, id int64) error {
 // ListItems lists what a parcel holds (every parcel's when parcelID is 0),
 // in the order the shop listed it.
 func (s *Store) ListItems(ctx context.Context, uid, parcelID int64) ([]Item, error) {
-	q := `SELECT id, parcel_id, order_number, store, title, variant, quantity, price, currency, image_url, url, service FROM parcel_items WHERE user_id = ?`
+	q := `SELECT id, parcel_id, order_number, store, title, variant, quantity, price, currency, image_url, url, service, order_paid FROM parcel_items WHERE user_id = ?`
 	args := []any{uid}
 	if parcelID > 0 {
 		q += ` AND parcel_id = ?`
@@ -713,7 +713,7 @@ func (s *Store) ListItems(ctx context.Context, uid, parcelID int64) ([]Item, err
 	for rows.Next() {
 		var it Item
 		var price sql.NullInt64
-		if err := rows.Scan(&it.ID, &it.ParcelID, &it.Order, &it.Store, &it.Title, &it.Variant, &it.Quantity, &price, &it.Currency, &it.Image, &it.URL, &it.Service); err != nil {
+		if err := rows.Scan(&it.ID, &it.ParcelID, &it.Order, &it.Store, &it.Title, &it.Variant, &it.Quantity, &price, &it.Currency, &it.Image, &it.URL, &it.Service, &it.Paid); err != nil {
 			return nil, err
 		}
 		if price.Valid {
@@ -751,8 +751,8 @@ func (s *Store) SetOrderItems(ctx context.Context, uid, parcelID int64, items []
 		if it.Quantity < 1 {
 			it.Quantity = 1
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO parcel_items (user_id, parcel_id, position, order_number, store, title, variant, quantity, price, currency, image_url, url, service) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			uid, parcelID, pos, it.Order, it.Store, it.Title, it.Variant, it.Quantity, it.Price, it.Currency, it.Image, it.URL, it.Service); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO parcel_items (user_id, parcel_id, position, order_number, store, title, variant, quantity, price, currency, image_url, url, service, order_paid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			uid, parcelID, pos, it.Order, it.Store, it.Title, it.Variant, it.Quantity, it.Price, it.Currency, it.Image, it.URL, it.Service, it.Paid); err != nil {
 			return err
 		}
 		pos++

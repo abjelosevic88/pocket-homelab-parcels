@@ -425,6 +425,7 @@ label.list-row.is-quiet { cursor: default; }
 .contents-store { font-weight: 600; color: var(--text-2); }
 .contents-head a { color: var(--muted); }
 .contents-head a:hover { color: var(--text); }
+.contents-paid { margin-left: auto; color: var(--text-2); font-weight: 600; }
 .contents-service { border-top: 1px solid var(--border); padding: 10px 18px; }
 .contents-list { list-style: none; margin: 0; padding: 4px 0 8px; }
 .contents-item { display: flex; gap: 12px; align-items: flex-start; padding: 8px 18px; }
