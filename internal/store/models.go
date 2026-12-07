@@ -270,4 +270,6 @@ type Item struct {
 	// Paid: what its whole order cost, after coupons (Price is the line's
 	// price before them)
 	Paid *int64 `json:"order_paid"`
+	// LinePaid: what the line cost after coupons, all its pieces
+	LinePaid *int64 `json:"paid"`
 }

@@ -626,3 +626,41 @@ func TestAliExpressSharedPackagePrice(t *testing.T) {
 }
 
 func ptr64(v int64) *int64 { return &v }
+
+// What each line cost after coupons, when AliExpress's order details tell
+// it, is kept with the items; asking for it is not asking for packages.
+func TestAliExpressLinesPaid(t *testing.T) {
+	a := newApp(t, nil)
+	ctx := context.Background()
+	uid := a.ids["Alice"]
+	a.s.cainiao = &fakeCainiao{res: map[string]*track.Result{}}
+	ms := time.Now().AddDate(0, 0, -4).UnixMilli()
+	order := map[string]any{"order_number": "3077777777771097", "title": "Cables", "total": "CA$20.00", "currency": "CAD", "ordered_ms": ms, "codes": []string{"TRACKING", "CONFIRM_GOODS"},
+		"lines": []map[string]any{
+			{"title": "Cable", "quantity": 2, "price": "CA$8.00", "product_id": "1001", "sku_id": "501"},
+			{"title": "Charger", "quantity": 1, "price": "CA$12.00", "product_id": "1002", "sku_id": "502"},
+		}}
+	page := map[string]any{"orders": []map[string]any{order}}
+	if m := aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page))["3077777777771097"]; m["wants_prices"] != true || m["wants_tracking"] != true {
+		t.Fatalf("first = %v", m)
+	}
+	page["tracking"] = []map[string]any{{"order_number": "3077777777771097", "packages": []map[string]any{{"number": "CAINIAO123456789012"}},
+		"lines_paid": []map[string]any{{"product_id": "1001", "sku_id": "501", "paid": 1100}, {"product_id": "1002", "sku_id": "502", "paid": 900}}}}
+	read := a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page)
+	if m := aliRows(t, read)["3077777777771097"]; m["wants_prices"] == true {
+		t.Fatalf("still wants prices: %v", m)
+	}
+	a.ok(a.alice, "POST", "/api/v1/import/aliexpress", map[string]any{"orders": ticked(read)})
+	p, _ := a.st.ParcelByNumber(ctx, uid, "CAINIAO123456789012")
+	items, _ := a.st.ListItems(ctx, uid, p.ID)
+	if len(items) != 2 || items[0].LinePaid == nil || *items[0].LinePaid != 1100 || *items[1].LinePaid != 900 || *items[0].Paid != 2000 {
+		t.Fatalf("items = %+v", items)
+	}
+	// later reads without them keep them; an answer about prices only is no
+	// answer about packages
+	page["tracking"] = []map[string]any{{"order_number": "3077777777771097", "prices_only": true, "packages": []any{}}}
+	m := aliRows(t, a.ok(a.alice, "POST", "/api/v1/import/aliexpress/read", page))["3077777777771097"]
+	if m["action"] != "same" || m["checked"] == true {
+		t.Errorf("prices only = %v", m)
+	}
+}

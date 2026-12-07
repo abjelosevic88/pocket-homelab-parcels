@@ -63,13 +63,22 @@ type aliOrderIn struct {
 		Image    string `json:"image"`
 		URL      string `json:"url"`
 		Product  string `json:"product_id"`
+		Sku      string `json:"sku_id"`
 	} `json:"lines"`
 }
 
 // aliTrackIn is what AliExpress answered about one order's packages.
 type aliTrackIn struct {
-	Order    string `json:"order_number"`
-	Error    string `json:"error"`
+	Order string `json:"order_number"`
+	Error string `json:"error"`
+	// PricesOnly: AliExpress was asked what the lines cost, not for packages
+	PricesOnly bool `json:"prices_only"`
+	// what each line cost after coupons (cents, all its pieces)
+	LinesPaid []struct {
+		Product string `json:"product_id"`
+		Sku     string `json:"sku_id"`
+		Paid    int64  `json:"paid"`
+	} `json:"lines_paid"`
 	Packages []struct {
 		Number  string   `json:"number"`
 		Service string   `json:"service"`
@@ -111,6 +120,9 @@ type aliView struct {
 	// that number. The person chose to follow the order when they added
 	// it, so the page applies it without asking again
 	Fills bool `json:"fills"`
+	// WantsPrices: the order holds several lines and what each cost after
+	// coupons is not known yet; AliExpress's order details may tell it
+	WantsPrices bool `json:"wants_prices"`
 }
 
 // aliOrders turns what the browser sent into orders, one per package.
@@ -159,7 +171,7 @@ func aliOrders(in aliPage) []track.AliOrder {
 				continue
 			}
 			it := track.AliItem{Order: o.Order, Store: o.Store, Title: track.Clip(title, 300), Variant: strings.TrimSpace(track.Clip(l.Variant, 200)),
-				Quantity: l.Quantity, Image: safeLink(l.Image), URL: safeLink(l.URL), Product: strings.TrimSpace(firstN(l.Product, 40))}
+				Quantity: l.Quantity, Image: safeLink(l.Image), URL: safeLink(l.URL), Product: strings.TrimSpace(firstN(l.Product, 40)), Sku: strings.TrimSpace(firstN(l.Sku, 40))}
 			if it.Quantity < 1 || it.Quantity > 10000 {
 				it.Quantity = 1
 			}
@@ -201,6 +213,10 @@ func aliOrders(in aliPage) []track.AliOrder {
 	var out []track.AliOrder
 	for _, o := range base {
 		t, asked := answers[o.Order]
+		aliLinesPaid(&o, t)
+		if t.PricesOnly {
+			asked = false // asked what its lines cost, not where it is
+		}
 		if asked && t.Error != "" {
 			o.TrackError = track.Clip(strings.TrimSpace(t.Error), 200)
 		}
@@ -281,6 +297,33 @@ func aliOrders(in aliPage) []track.AliOrder {
 		joined = append(joined, o)
 	}
 	return joined
+}
+
+// aliLinesPaid puts on an order's items what each line cost after
+// coupons, when AliExpress's order details told it: matched by the
+// product and its variant (sku), each line once.
+func aliLinesPaid(o *track.AliOrder, t aliTrackIn) {
+	used := map[int]bool{}
+	for _, lp := range t.LinesPaid {
+		if lp.Paid < 0 || lp.Paid > 1e9 {
+			continue
+		}
+		for i := range o.Items {
+			it := &o.Items[i]
+			if used[i] || it.Product == "" || it.Product != strings.TrimSpace(lp.Product) || (lp.Sku != "" && it.Sku != "" && it.Sku != strings.TrimSpace(lp.Sku)) {
+				continue
+			}
+			v := lp.Paid
+			it.Paid, used[i] = &v, true
+			break
+		}
+	}
+	// all or nothing: a part of the lines would not add up to anything
+	if len(used) != len(o.Items) {
+		for i := range o.Items {
+			o.Items[i].Paid = nil
+		}
+	}
 }
 
 // msTime is a moment given in milliseconds, zero when it is not a moment
@@ -576,6 +619,31 @@ func (pl *aliPlanner) parcel(o track.AliOrder) *store.Parcel {
 	return other
 }
 
+// wantsPrices: an order of the set holds several lines whose prices after
+// coupons neither the order nor its parcel knows yet.
+func (pl *aliPlanner) wantsPrices(o track.AliOrder, p *store.Parcel) bool {
+	lines := map[string]int{}
+	for _, it := range o.Items {
+		if it.Paid != nil {
+			return false
+		}
+		lines[it.Order]++
+	}
+	known := map[string]bool{}
+	if p != nil {
+		items, _ := pl.s.store.ListItems(pl.ctx, pl.uid, p.ID)
+		for _, it := range items {
+			known[it.Order] = known[it.Order] || it.LinePaid != nil
+		}
+	}
+	for order, n := range lines {
+		if n >= 2 && !known[order] {
+			return true
+		}
+	}
+	return false
+}
+
 // plan says what importing an order would do.
 func (pl *aliPlanner) plan(o track.AliOrder) aliView {
 	v := aliView{AliOrder: o, URL: track.AliExpressURL(o.Order)}
@@ -590,6 +658,7 @@ func (pl *aliPlanner) plan(o track.AliOrder) aliView {
 	if o.Order != "" && o.Number == "" && !o.Checked && (p == nil && o.State == "" || p != nil && p.TrackingNumber == "" && p.Active()) {
 		v.WantsTracking = true
 	}
+	v.WantsPrices = pl.wantsPrices(o, p)
 	refused := ""
 	if o.Number == "" && o.TrackError != "" {
 		refused = "AliExpress gave no tracking number (" + o.TrackError + ")"
@@ -599,7 +668,9 @@ func (pl *aliPlanner) plan(o track.AliOrder) aliView {
 		cp := *p
 		if changes := pl.s.aliChanges(pl.ctx, pl.uid, &cp, o); len(changes) > 0 {
 			v.Action, v.Tick, v.Why = "update", true, strings.Join(changes, ", ")
-			v.Fills = p.TrackingNumber == "" && cp.TrackingNumber != "" && p.Active()
+			// a number for a parcel waiting for one, or only what is in it
+			// (its items, what each cost): applied without asking again
+			v.Fills = p.Active() && (p.TrackingNumber == "" && cp.TrackingNumber != "" || len(changes) == 1 && changes[0] == "what is in it")
 		} else {
 			v.Action, v.Why = "same", firstNonEmpty(refused, "Already followed")
 		}
@@ -1024,7 +1095,9 @@ func aliItemsNow(have []store.Item, o track.AliOrder) ([]store.Item, bool) {
 	held := map[string][]store.Item{}
 	service := map[string]string{}
 	paid := map[string]bool{}
+	linePaid := map[string]bool{}
 	for _, it := range have {
+		linePaid[it.Order] = linePaid[it.Order] || it.LinePaid != nil
 		held[it.Order] = append(held[it.Order], it)
 		if it.Service != "" {
 			service[it.Order] = it.Service
@@ -1044,9 +1117,20 @@ func aliItemsNow(have []store.Item, o track.AliOrder) ([]store.Item, bool) {
 		case it.Paid != nil && !paid[it.Order] && len(o.Items) > 0:
 			// what the order cost, for items kept before it was
 			changed = true
+		case it.LinePaid != nil && !linePaid[it.Order] && len(o.Items) > 0:
+			// what each line cost, newly told
+			changed = true
 		}
 		if it.Service == "" {
 			it.Service = service[it.Order]
+		}
+		if it.LinePaid == nil {
+			for _, h := range was {
+				if h.Title == it.Title && h.Variant == it.Variant && h.LinePaid != nil {
+					it.LinePaid = h.LinePaid
+					break
+				}
+			}
 		}
 		if holds && len(o.Items) == 0 {
 			// what a pasted page knows is less than what the parcel holds
@@ -1075,7 +1159,7 @@ func aliItems(o track.AliOrder) []store.Item {
 		paid[q.Order] = q
 	}
 	for _, it := range o.Items {
-		x := store.Item{Order: it.Order, Store: it.Store, Title: it.Title, Variant: it.Variant, Quantity: it.Quantity, Price: it.Price, Currency: it.Currency, Image: it.Image, URL: it.URL, Service: o.Service}
+		x := store.Item{Order: it.Order, Store: it.Store, Title: it.Title, Variant: it.Variant, Quantity: it.Quantity, Price: it.Price, Currency: it.Currency, Image: it.Image, URL: it.URL, Service: o.Service, LinePaid: it.Paid}
 		if q, ok := paid[it.Order]; ok && q.Price != nil && (it.Currency == "" || q.Currency == "" || it.Currency == q.Currency) {
 			v := *q.Price
 			x.Paid = &v

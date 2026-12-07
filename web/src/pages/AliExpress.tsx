@@ -19,13 +19,13 @@ type AliOrder = {
   order_number: string; title: string; store: string; ordered_on: string; price: number | null; currency: string
   tracking_number: string; carrier: string; service: string; package: number; packages: number; checked: boolean; state: string; events: AliEvent[] | null
   carrier_name: string; action: 'add' | 'update' | 'same'; tick: boolean; why: string; status: string; status_text: string; status_at: string
-  parcel_id: number | null; parcel_title: string; url: string; wants_tracking: boolean; fills?: boolean
+  parcel_id: number | null; parcel_title: string; url: string; wants_tracking: boolean; fills?: boolean; wants_prices?: boolean
   // the orders the package holds when AliExpress sent several together
   parts: { order_number: string; title: string; store: string }[] | null
 }
 // an order as the AliExpress page holds it, and what AliExpress answered about its packages
 type PageOrder = { order_number: string; [k: string]: unknown }
-type Tracked = { order_number: string; packages: { number: string; service: string; events: { ms: number; text: string; place: string }[] }[]; error?: string; via?: string }
+type Tracked = { order_number: string; packages: { number: string; service: string; events: { ms: number; text: string; place: string }[] }[]; error?: string; via?: string; prices_only?: boolean; lines_paid?: { product_id: string; sku_id: string; paid: number }[] }
 type Page = { url: string; text: string; cards: string[]; orders: PageOrder[]; tracking: Tracked[] }
 type Seen = { chars: number; cards: number; data: number; asked: number; numbers: number; page: string }
 
@@ -107,11 +107,13 @@ export default function AliExpressImport() {
       if (r.orders.length === 0) toast('No AliExpress orders on that page', 'err')
       // orders without a tracking number: ask AliExpress, in its own tab, once per page
       const want = r.orders.filter(o => o.wants_tracking).map(o => o.order_number)
+      // and, for orders of several items, what each item cost after coupons
+      const prices = [...new Set(r.orders.filter(o => o.wants_prices).flatMap(ordersOf))].slice(0, 20)
       const a = ali.current
-      if (a && !a.asked && want.length > 0) {
+      if (a && !a.asked && (want.length > 0 || prices.length > 0)) {
         a.asked = true; a.page = page; a.got = []
-        setLookup({ total: Math.min(want.length, ASK_AT_MOST), got: 0 })
-        try { a.win.postMessage({ kind: 'pocket-parcels-track', orders: want }, a.origin); arm() } catch { setLookup(null) }
+        setLookup({ total: Math.min(new Set([...want, ...prices]).size, ASK_AT_MOST), got: 0 })
+        try { a.win.postMessage({ kind: 'pocket-parcels-track', orders: want, prices }, a.origin); arm() } catch { setLookup(null) }
       }
     } catch (e) { toast(errMsg(e), 'err') } finally { setReading(false) }
   }

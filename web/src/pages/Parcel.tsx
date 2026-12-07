@@ -130,7 +130,7 @@ function Contents({ items, shop }: { items: ParcelItem[]; shop: string }) {
   // AliExpress gives each item's price before coupons and the order's total after
   // them: when they differ, the item prices are marked as such
   const listed = (g: typeof orders[number]) => g.items.reduce((n, it) => n + (it.price ?? 0) * Math.max(1, it.quantity), 0)
-  const discounted = orders.some(g => g.paid != null && g.items.some(it => it.price != null) && listed(g) !== g.paid)
+  const discounted = orders.some(g => g.paid != null && g.items.some(it => it.price != null && it.paid == null) && listed(g) !== g.paid)
   const count = items.reduce((n, it) => n + Math.max(1, it.quantity), 0)
   const services = [...new Set(items.map(it => it.service || '').filter(Boolean))]
   const orderURL = (n: string) => shop === 'AliExpress' && /^\d{12,20}$/.test(n) ? `https://www.aliexpress.com/p/order/detail.html?orderId=${n}` : ''
@@ -151,10 +151,12 @@ function Contents({ items, shop }: { items: ParcelItem[]; shop: string }) {
                   {it.url ? <a href={it.url} target="_blank" rel="noreferrer noopener" className="contents-title">{it.title}</a> : <span className="contents-title">{it.title}</span>}
                   {it.variant && <span className="muted small">{it.variant}</span>}
                 </div>
-                <div className={`contents-price small ${discounted ? 'muted' : ''}`} title={discounted ? 'Price on AliExpress before coupons and discounts' : undefined}>
-                  {it.price != null && <span>{money(it.price, it.currency || 'USD')}</span>}
-                  {it.quantity > 1 || it.price != null ? <span className="muted"> ×{it.quantity}</span> : null}
-                </div>
+                {it.paid != null
+                  ? <div className="contents-price small"><span>{money(it.paid, it.currency || 'USD')}</span>{it.quantity > 1 && <span className="muted"> for {it.quantity}</span>}</div>
+                  : <div className={`contents-price small ${discounted ? 'muted' : ''}`} title={discounted ? 'Price on AliExpress before coupons and discounts' : undefined}>
+                    {it.price != null && <span>{money(it.price, it.currency || 'USD')}</span>}
+                    {it.quantity > 1 || it.price != null ? <span className="muted"> ×{it.quantity}</span> : null}
+                  </div>}
               </li>
             ))}
           </ul>

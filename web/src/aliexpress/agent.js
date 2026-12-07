@@ -148,6 +148,8 @@ function codesIn(v, path, out, seen, depth) {
   return out
 }
 var diagCodes = {}, diagStatuses = {}
+// each order's lines (ids and quantities) and total, to find what each line cost
+var ORDER_LINES = {}
 
 // ---- 1. the orders the page holds ----
 
@@ -175,8 +177,9 @@ function fromData(d, src) {
   // one, picture and link, as the order card has them
   var held = lines.slice(0, 50).map(function (l) {
     var variant = Array.isArray(l.skuAttrs) ? l.skuAttrs.map(function (a) { return isObj(a) ? plain(a.text || a.name) : '' }).filter(Boolean).join(', ') : ''
-    return { title: plain(l.itemTitle), variant: variant, quantity: Number(l.quantity) || 1, price: plain(l.itemPriceText), image: str(l.itemImgUrl), url: str(l.itemDetailUrl), product_id: str(l.productId) }
+    return { title: plain(l.itemTitle), variant: variant, quantity: Number(l.quantity) || 1, price: plain(l.itemPriceText), image: str(l.itemImgUrl), url: str(l.itemDetailUrl), product_id: str(l.productId), sku_id: str(l.skuId), line_id: str(l.orderLineId) }
   }).filter(function (l) { return l.title })
+  ORDER_LINES[str(d.orderId)] = { lines: held, total: cents(plain(d.totalPriceText)) }
   return {
     lines: held,
     order_number: str(d.orderId), title: plain(lines[0] && lines[0].itemTitle), items: lines.length, store: plain(d.storeName),
@@ -440,6 +443,87 @@ function trackOne(order, diag) {
   })
 }
 
+// ---- 3. what each line of an order cost, after coupons ----
+// The orders page gives each line's price before coupons and the order's
+// total after them. The order's details answer holds the lines again: the
+// objects that name a line's id are that line, and a money field of theirs
+// whose values add up to the order's total is what each line cost. No
+// field is named here: the one that adds up is taken, and the report says
+// which fields there were.
+
+// an amount of money written as a price ("CA$3.05", "3,05 $CA", "US $1.25",
+// "1.234,56 €") in cents; null for anything else
+function cents(s) {
+  s = str(s).trim()
+  if (!s || s.length > 30 || /^\d+$/.test(s) || !/\d/.test(s) || /[a-z]{4,}/i.test(s) || /[-:\/%]/.test(s)) return null
+  var m = /(\d[\d\s.,\u00a0\u202f']*)/.exec(s)
+  if (!m) return null
+  var n = m[1].replace(/[\s\u00a0\u202f']/g, '').replace(/[.,]$/, '')
+  var dec = /[.,](\d{1,2})$/.exec(n)
+  var whole = (dec ? n.slice(0, -dec[0].length) : n).replace(/[.,]/g, '')
+  if (!/^\d{1,9}$/.test(whole)) return null
+  return Number(whole) * 100 + (dec ? Number((dec[1] + '0').slice(0, 2)) : 0)
+}
+
+var PRICE_KEY = /price|amount|fee|pay|cost|total|money/i
+
+// the money fields of a line's object, by path, down a few levels
+function moneyOf(v, path, out, depth, lineIds) {
+  if (!isObj(v) || depth > 3) return out
+  for (var k in v) {
+    var x = v[k], p = path ? path + '.' + k : k
+    // a price shows its money ("$", "€", "CA$", "zł") or sits under a price-like name
+    if (typeof x === 'string') { var c = cents(x); if (c !== null && (/[^\d\s.,'\u00a0\u202f]/.test(x) || PRICE_KEY.test(k))) out[p] = c }
+    else if (typeof x === 'number' && PRICE_KEY.test(k) && x >= 0 && x < 1e7) out[p + ' (number)'] = Math.round(x * 100)
+    else if (isObj(x) && !Array.isArray(x) && !namesLine(x, lineIds)) moneyOf(x, p, out, depth + 1, lineIds)
+  }
+  return out
+}
+
+// which of the lines an object names among its own fields
+function namesLine(v, lineIds) {
+  for (var k in v) { var s = str(v[k]); if (s && lineIds[s] !== undefined) return lineIds[s] + 1 }
+  return 0
+}
+
+function linePrices(order) {
+  var known = ORDER_LINES[order]
+  if (!known || known.lines.length < 2 || known.total === null) return Promise.resolve(null)
+  var lineIds = {}
+  known.lines.forEach(function (l, i) { [l.line_id, l.sku_id].forEach(function (id) { if (id && id.length >= 6) lineIds[id] = i }) })
+  // a product id names its line only when no other line has the same product
+  known.lines.forEach(function (l, i) { if (l.product_id && known.lines.filter(function (x) { return x.product_id === l.product_id }).length === 1 && lineIds[l.product_id] === undefined) lineIds[l.product_id] = i })
+  var region = cookiePart('region') || 'US', locale = cookiePart('b_locale') || 'en_US'
+  var zone = /([A-Z]+[+-][0-9]+)/.exec(new Date().toString())
+  return mtop('mtop.aliexpress.trade.buyer.order.detail', { tradeOrderId: order, timeZone: zone ? zone[1] : undefined, clientPlatform: 'pc', channel: 'tracking', shipToCountry: region === 'CN' ? 'US' : region, _lang: locale }).then(function (r) {
+    // every object naming exactly one line, with its money fields
+    var per = known.lines.map(function () { return {} }), met = new WeakSet()
+    ;(function walk(v, depth) {
+      if (!isObj(v) || depth > 14 || met.has(v)) return
+      met.add(v)
+      var at = Array.isArray(v) ? 0 : namesLine(v, lineIds)
+      if (at) { var f = moneyOf(v, '', {}, 0, lineIds); for (var k in f) if (per[at - 1][k] === undefined) per[at - 1][k] = f[k] }
+      for (var key in v) walk(v[key], depth + 1)
+    })(r && r.data, 0)
+    // a field every line has whose values add up to the order's total
+    var fields = {}, pick = null
+    Object.keys(per[0]).forEach(function (k) {
+      if (!per.every(function (f) { return f[k] !== undefined })) return
+      var sum = 0, times = 0
+      per.forEach(function (f, i) { sum += f[k]; times += f[k] * (known.lines[i].quantity || 1) })
+      var how = sum === known.total ? 'adds up to the total' : times === known.total ? 'times quantity adds up to the total' : sum < known.total ? 'less than the total' : 'more than the total'
+      fields[k] = how
+      if (!pick && how.indexOf('adds up') >= 0) pick = { key: k, times: how.indexOf('times') === 0 }
+    })
+    if (!diag.line_prices) diag.line_prices = { lines: known.lines.length, found: per.map(function (f) { return Object.keys(f).length }), fields: fields, taken: pick ? pick.key : '', answer: shape(r && r.data, 0) }
+    if (!pick) return null
+    return known.lines.map(function (l, i) { return { product_id: l.product_id, sku_id: l.sku_id, paid: per[i][pick.key] * (pick.times ? (l.quantity || 1) : 1) } })
+  }, function (e) {
+    if (!diag.line_prices) diag.line_prices = { error: why(e) }
+    return null
+  })
+}
+
 // answers after which asking again would only annoy AliExpress: not signed
 // in, or it wants a person to prove they are one
 function stops(reason) { return /SESSION|LOGIN|SID_INVALID|AUTH_REJECT|ILLEGAL_ACCESS|USER_VALIDATE|RGV587|punish|FLOW_LIMIT|FAIL_SYS_TOKEN_EMPTY/i.test(reason) }
@@ -463,6 +547,10 @@ var busy = false
 port.on(function (m) {
   if (!m || m.kind !== 'pocket-parcels-track' || busy) return
   var list = (Array.isArray(m.orders) ? m.orders : []).filter(function (x) { return ORDER.test(x) }).slice(0, 60)
+  // orders whose lines' prices after coupons are wanted, asked after the tracking numbers
+  var prices = (Array.isArray(m.prices) ? m.prices : []).filter(function (x) { return ORDER.test(x) }).slice(0, 20)
+  prices.forEach(function (o) { if (list.indexOf(o) < 0) list.push(o) })
+  var tracking = (Array.isArray(m.orders) ? m.orders : []).slice(0, 60)
   if (!diag.mtop) {
     port.post({ kind: 'pocket-parcels-tracking-done', diag: diag, error: 'This AliExpress page has nothing to ask for tracking numbers with. Open My orders on www.aliexpress.com and click the button there.' })
     return
@@ -474,8 +562,12 @@ port.on(function (m) {
     var order = list[k++]
     if (stopped) { port.post({ kind: 'pocket-parcels-tracked', result: { order_number: order, packages: [], error: stopped }, done: k, total: list.length }); return next() }
     say('getting tracking numbers, ' + k + ' of ' + list.length + '…')
-    trackOne(order, diag).then(function (res) {
+    var asked = tracking.indexOf(order) >= 0 ? trackOne(order, diag) : Promise.resolve({ order_number: order, packages: [], prices_only: true })
+    asked.then(function (res) {
       if (res.error && stops(res.error)) stopped = res.error
+      if (stopped || prices.indexOf(order) < 0) return res
+      return new Promise(function (ok) { setTimeout(ok, 300) }).then(function () { return linePrices(order) }).then(function (paid) { if (paid) res.lines_paid = paid; return res })
+    }).then(function (res) {
       port.post({ kind: 'pocket-parcels-tracked', result: res, done: k, total: list.length })
       setTimeout(next, 300)
     })

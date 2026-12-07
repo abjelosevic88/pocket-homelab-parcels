@@ -71,6 +71,8 @@ type AliItem struct {
 	Image    string `json:"image_url"`
 	URL      string `json:"url"`
 	Product  string `json:"product_id"` // AliExpress's id of the product, to tell which package holds it
+	Sku      string `json:"sku_id"`
+	Paid     *int64 `json:"paid"` // the whole line after coupons, when known
 }
 
 // AliPart is one order in a package that holds several.
