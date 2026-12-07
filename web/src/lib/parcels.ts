@@ -119,9 +119,10 @@ export function spacedNumber(n: string): string {
 }
 
 /** Who follows a parcel, in words. */
-export function followText(checkWith: string | undefined, hasNumber: boolean): string {
-  if (!hasNumber) return 'No tracking number: update it yourself, or Pocket Mail brings the news.'
+// mail: whether Pocket Mail works for this person (no mention of it when not)
+export function followText(checkWith: string | undefined, hasNumber: boolean, mail = true): string {
+  if (!hasNumber) return mail ? 'No tracking number: update it yourself, or Pocket Mail brings the news.' : 'No tracking number: update it yourself.'
   if (checkWith === '17track') return 'Followed automatically through 17TRACK.'
   if (checkWith === 'cainiao') return 'Followed automatically through Cainiao (free).'
-  return 'Add a 17TRACK key in Settings → Tracking to follow this carrier automatically, or let Pocket Mail bring the news.'
+  return `Add a 17TRACK key in Settings → Tracking to follow this carrier automatically${mail ? ', or let Pocket Mail bring the news' : ''}.`
 }

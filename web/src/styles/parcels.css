@@ -366,9 +366,7 @@ a.list-row:hover, .list-row:has(> a.row-main:hover) { background: var(--hover); 
 .app-line > .list-ico { color: var(--accent-ink); background: var(--accent-soft); }
 .app-line-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .app-line-main { display: flex; align-items: center; justify-content: space-between; gap: 6px 10px; flex-wrap: wrap; font-size: 13.5px; min-height: 28px; }
-.app-line.is-off > .list-ico { opacity: .55; }
 .app-link { display: inline-flex; align-items: center; gap: 4px; }
-.app-line-why { line-height: 1.4; }
 .papers { display: grid; gap: 2px; margin-bottom: 10px; }
 .paper { display: flex; align-items: center; gap: 8px; font-size: 13.5px; min-width: 0; min-height: 30px; }
 

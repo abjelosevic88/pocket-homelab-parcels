@@ -83,16 +83,20 @@ const (
 )
 
 // connMode is the mode in effect: the chosen one, else direct when a token
-// was entered, else Pocket Core when Parcels is connected to one, else direct.
+// was entered, else Pocket Core when Parcels is connected to one, else off
+// (a Parcels on its own talks to no other app until the person sets one up).
 func (s *Server) connMode(mode, token string) string {
 	switch mode {
 	case modeCore, modeDirect, modeOff:
 		return mode
 	}
-	if token != "" || !s.core.Configured() {
+	if token != "" {
 		return modeDirect
 	}
-	return modeCore
+	if s.core.Configured() {
+		return modeCore
+	}
+	return modeOff
 }
 
 // notConnected means the person has no working connection to the app.

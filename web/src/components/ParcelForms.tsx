@@ -88,8 +88,8 @@ export function ParcelModal({ parcel, initialNumber = '', onClose, onSaved }: { 
         </Field>
         <div className={`detect-line small ${det ? '' : 'is-empty'}`} aria-live="polite">
           {existing ? <span className="warn-text"><Icon name="alert" size={13} /> You already follow this number: <Link to={`/parcels/${existing.existing_id}`} onClick={onClose}>{existing.existing_title}</Link></span>
-            : det ? <><span className="detect-carrier"><Icon name="package" size={13} />{det.carrier_name || 'Carrier not recognised'}</span><span className="muted">{followText(det.check_with, det.valid)}</span></>
-            : <span className="muted">{f.tracking_number.trim() ? ' ' : followText(undefined, false)}</span>}
+            : det ? <><span className="detect-carrier"><Icon name="package" size={13} />{det.carrier_name || 'Carrier not recognised'}</span><span className="muted">{followText(det.check_with, det.valid, !!settings?.mail_configured)}</span></>
+            : <span className="muted">{f.tracking_number.trim() ? ' ' : followText(undefined, false, !!settings?.mail_configured)}</span>}
         </div>
         {dup && <div className="callout warn"><Icon name="alert" size={15} /><div>You already follow this tracking number. <Link to={`/parcels/${dup.id}`} onClick={onClose}>Open that parcel</Link></div></div>}
 

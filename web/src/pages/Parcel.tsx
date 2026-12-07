@@ -1,5 +1,5 @@
 // One parcel: where it is, its journey, the facts, sending it back, and what it is in the other Pocket apps.
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, V1 } from '../lib/api'
 import { useApp } from '../lib/app-context'
@@ -7,14 +7,13 @@ import { announceChange, useOnChange } from '../lib/data'
 import { ago, fmtDate, fmtDateTime, fmtISOTime } from '../lib/format'
 import { STATUS, arrivesText, deliveredText, isActive, localDay, money, returnText, sourceName, spacedNumber, followText } from '../lib/parcels'
 import type { AppSlug, Attachment, ContactItem, DocumentItem, MoneyTx, Parcel, ParcelEvent, ParcelItem, ReturnState, Wish } from '../lib/types'
-import { Card, Confirm, CoreHint, Field, Loading, MenuButton, Segmented, copyText, errMsg, useAsync, useToast } from '../components/ui'
+import { Card, Confirm, Field, Loading, MenuButton, Segmented, copyText, errMsg, useAsync, useToast } from '../components/ui'
 import { Icon } from '../components/icons'
 import { Stepper } from '../components/Rows'
 import { ParcelModal, StepModal } from '../components/ParcelForms'
 import { PickModal, linkURL } from '../components/Pickers'
 import { useCrumb } from '../components/Layout'
 
-const APP_NAME: Record<AppSlug, string> = { mail: 'Pocket Mail', money: 'Pocket Money', wishlist: 'Pocket Wishlist', inventory: 'Pocket Inventory', calendar: 'Pocket Calendar', tasks: 'Pocket Tasks', contacts: 'Pocket Contacts', documents: 'Pocket Documents' }
 const PROVIDER: Record<string, string> = { '17track': '17TRACK', cainiao: 'Cainiao' }
 // AliExpress gives the day an order was made, not the hour; the steps of its
 // tracking have a real time like any other
@@ -31,6 +30,9 @@ export default function ParcelPage() {
   const [edit, setEdit] = useState(false)
   const [step, setStep] = useState(false)
   const [del, setDel] = useState(false)
+  const [paperLink, setPaperLink] = useState<{ url: string; title: string } | null>(null)
+  useEffect(() => setPaperLink(null), [id])
+  const { settings } = useApp()
   const [busy, setBusy] = useState('')
   if (error) return <div className="callout danger"><Icon name="alert" size={15} />{error === 'not found' ? 'This parcel does not exist, or it is someone else’s.' : error}</div>
   if (!p) return <Loading />
@@ -65,6 +67,7 @@ export default function ParcelPage() {
           <button type="button" className="btn" onClick={() => setEdit(true)}><Icon name="edit" size={15} /><span className="hide-xs">Edit</span></button>
           <MenuButton label="More" align="right" width={210} items={[
             { label: 'Add a step', icon: 'plus', onSelect: () => setStep(true) },
+            { label: 'Add a paper link', icon: 'link', onSelect: () => setPaperLink({ url: '', title: '' }) },
             { label: p.archived ? 'Back to the list' : 'Archive', icon: 'archive', onSelect: () => run('arch', () => api.put(`${V1}/parcels/${p.id}`, { archived: !p.archived }), p.archived ? 'Back in the list' : 'Archived') },
             'sep',
             { label: 'Delete', icon: 'trash', danger: true, onSelect: () => setDel(true) },
@@ -87,7 +90,7 @@ export default function ParcelPage() {
           {p.tracking_url && <a className="btn ghost sm" href={p.tracking_url} target="_blank" rel="noreferrer"><Icon name="external" size={14} />Open on {p.carrier_name && p.tracking_url.indexOf('17track') < 0 ? `the ${p.carrier_name} site` : '17TRACK'}</a>}
         </div>}
         {p.check_error ? <div className="callout warn mt"><Icon name="alert" size={15} /><span>{p.check_error}</span></div>
-          : active && <p className="muted small check-line">{p.can_check ? `${followText(p.check_with, true)}${p.checked_at ? ` Last checked ${ago(p.checked_at)}.` : ''}` : followText(p.check_with, !!p.tracking_number)}{!p.can_check && p.tracking_number && <> <Link to="/settings/tracking">Tracking settings</Link></>}</p>}
+          : active && <p className="muted small check-line">{p.can_check ? `${followText(p.check_with, true)}${p.checked_at ? ` Last checked ${ago(p.checked_at)}.` : ''}` : followText(p.check_with, !!p.tracking_number, !!settings?.mail_configured)}{!p.can_check && p.tracking_number && <> <Link to="/settings/tracking">Tracking settings</Link></>}</p>}
       </Card>
 
       <div className="home-grid">
@@ -99,7 +102,7 @@ export default function ParcelPage() {
           <Facts p={p} />
           {(p.return_by || (p.direction === 'in' && p.status === 'delivered')) && <ReturnCard p={p} onSaved={setData} onEdit={() => setEdit(true)} />}
           <LinkedApps p={p} onSaved={setData} />
-          <Papers p={p} onChanged={reload} />
+          <Papers p={p} onChanged={reload} link={paperLink} setLink={setPaperLink} />
           {p.notes && <Card title="Notes"><p className="notes">{p.notes}</p></Card>}
         </div>
       </div>
@@ -243,16 +246,11 @@ function ReturnCard({ p, onSaved, onEdit }: { p: Parcel; onSaved: (p: Parcel) =>
 }
 
 /** One line in "Other Pocket apps": what the parcel is there, or the button to make it so. */
-function AppLine({ icon, app, ready, children }: { icon: string; app: AppSlug; ready: boolean; children: React.ReactNode }) {
-  const { settings } = useApp()
-  const off = settings?.[`${app}_mode`] === 'off'
+function AppLine({ icon, children }: { icon: string; children: React.ReactNode }) {
   return (
-    <div className={`app-line ${ready ? '' : 'is-off'}`}>
+    <div className="app-line">
       <span className="list-ico sm"><Icon name={icon} size={14} /></span>
-      <div className="grow app-line-body">
-        {children}
-        {!ready && <span className="muted small app-line-why">{off ? `${APP_NAME[app]} is switched off. ` : `${APP_NAME[app]} is not connected${settings?.[`${app}_detail`] ? ` (${settings[`${app}_detail`]})` : ''}. `}<Link to="/settings/apps">Connected apps</Link></span>}
-      </div>
+      <div className="grow app-line-body">{children}</div>
     </div>
   )
 }
@@ -264,8 +262,19 @@ function LinkedApps({ p, onSaved }: { p: Parcel; onSaved: (p: Parcel) => void })
   const [busy, setBusy] = useState('')
   if (!settings) return null
   const ok = (a: AppSlug) => !!settings[`${a}_configured`]
-  const coreOn = settings.core_configured && settings.core_registered !== false
-  const anyOff = (['wishlist', 'money', 'inventory', 'tasks', 'mail'] as AppSlug[]).some(a => !ok(a))
+  // An app shows only when it works for this person, or the parcel is already
+  // linked to something there; apps that are off or not set up stay out of
+  // sight (Settings → Connected apps is where they are switched on).
+  const show = {
+    wishlist: p.direction === 'in' && (ok('wishlist') || !!p.wish_id),
+    money: ok('money') || !!p.money_tx_id || !!p.extra_tx_id,
+    inventory: p.direction === 'in' && (ok('inventory') || !!p.inventory_item_id),
+    tasks: ok('tasks') || !!p.task_id || !!p.return_task_id,
+    contacts: p.direction === 'out' && (ok('contacts') || !!p.contact_id),
+    mail: ok('mail') || !!p.mail_url,
+    calendar: !!settings.calendar_sync && ok('calendar') && !!p.expected_on && active(p),
+  }
+  if (!Object.values(show).some(Boolean)) return null
   const post = async (key: string, path: string, body: unknown, msg: string) => {
     setBusy(key)
     try {
@@ -280,38 +289,37 @@ function LinkedApps({ p, onSaved }: { p: Parcel; onSaved: (p: Parcel) => void })
   return (
     <Card title="Other Pocket apps">
       <div className="app-lines">
-        {p.direction === 'in' && <AppLine icon="gift" app="wishlist" ready={ok('wishlist') || !!p.wish_id}>
+        {show.wishlist && <AppLine icon="gift">
           {p.wish_id ? <span className="app-line-main">{ext(p.wish_url, <>Wish: <b>{p.wish_title || 'a wish'}</b></>)}<button type="button" className="link-btn small" onClick={() => post('wish', 'wish', { wish_id: 0 }, 'No longer linked to the wish')}>Unlink</button></span>
             : <span className="app-line-main"><span className="muted">Is this something from your wishlist?</span><button type="button" className="btn sm" disabled={!ok('wishlist')} onClick={() => setPick('wish')}>Choose the wish</button></span>}
         </AppLine>}
-        <AppLine icon="wallet" app="money" ready={ok('money') || !!p.money_tx_id}>
+        {show.money && <AppLine icon="wallet">
           {p.money_tx_id ? <span className="app-line-main">{ext(p.money_url, <>Paid: <b>{p.money_tx_label || 'the payment'}</b></>)}<button type="button" className="link-btn small" onClick={() => post('money', 'money', { tx_id: 0 }, 'Payment unlinked')}>Unlink</button></span>
             : <span className="app-line-main"><span className="muted">The payment for it in Pocket Money</span><button type="button" className="btn sm" disabled={!ok('money')} onClick={() => setPick('money')}>Find the payment</button></span>}
           {p.extra_cost != null && p.extra_cost > 0 && (p.extra_tx_id ? <span className="app-line-main small">{ext(p.extra_url, <>Customs and postage booked ({money(p.extra_cost, p.currency)})</>)}</span>
             : <span className="app-line-main small"><span className="muted">Customs and postage: {money(p.extra_cost, p.currency)}</span><button type="button" className="btn sm" disabled={!ok('money') || busy === 'extra'} onClick={() => post('extra', 'money', { book_extra: true }, 'Booked in Pocket Money')}>Book it</button></span>)}
-        </AppLine>
-        {p.direction === 'in' && <AppLine icon="archive" app="inventory" ready={ok('inventory') || !!p.inventory_item_id}>
+        </AppLine>}
+        {show.inventory && <AppLine icon="archive">
           {p.inventory_item_id ? <span className="app-line-main">{ext(p.item_url, <>On your shelves in Pocket Inventory</>)}</span>
             : <span className="app-line-main"><span className="muted">{delivered ? 'Keep it in your inventory' : 'Once it arrives: put it on your shelves'}</span><button type="button" className="btn sm" disabled={!ok('inventory') || !delivered || busy === 'inv'} onClick={() => post('inv', 'inventory', {}, 'Added to Pocket Inventory')}>Put on my shelves</button></span>}
         </AppLine>}
-        <AppLine icon="check-square" app="tasks" ready={ok('tasks') || !!p.task_id || !!p.return_task_id}>
+        {show.tasks && <AppLine icon="check-square">
           {p.direction === 'in' && active(p) && (p.task_id ? <span className="app-line-main">{ext(p.task_url, <>Pick-up task in Pocket Tasks</>)}</span>
             : <span className="app-line-main"><span className="muted">{p.status === 'pickup' ? 'Waiting at a pick-up point' : 'A task to pick it up'}</span><button type="button" className="btn sm" disabled={!ok('tasks') || busy === 'task'} onClick={() => post('task', 'task', { kind: 'pickup' }, 'Added to Pocket Tasks')}>Add a pick-up task</button></span>)}
           {p.return_by && (p.return_task_id ? <span className="app-line-main">{ext(p.return_task_url, <>Send-back task in Pocket Tasks</>)}</span>
             : <span className="app-line-main"><span className="muted">A task to send it back</span><button type="button" className="btn sm" disabled={!ok('tasks') || busy === 'rtask'} onClick={() => post('rtask', 'task', { kind: 'return' }, 'Added to Pocket Tasks')}>Add a send-back task</button></span>)}
           {!(p.direction === 'in' && active(p)) && !p.return_by && <span className="app-line-main muted">Tasks to pick it up or send it back appear here when they apply.</span>}
-        </AppLine>
-        {p.direction === 'out' && <AppLine icon="user" app="contacts" ready={ok('contacts') || !!p.contact_id}>
+        </AppLine>}
+        {show.contacts && <AppLine icon="user">
           {p.contact_id ? <span className="app-line-main">{ext(p.contact_url, <>For <b>{p.contact_name}</b></>)}<button type="button" className="link-btn small" onClick={() => put({ contact_id: 0 }, 'Contact unlinked')}>Unlink</button></span>
             : <span className="app-line-main"><span className="muted">Who gets it, from your contacts</span><button type="button" className="btn sm" disabled={!ok('contacts')} onClick={() => setPick('contact')}>Choose a contact</button></span>}
         </AppLine>}
-        <AppLine icon="mail" app="mail" ready={ok('mail') || !!p.mail_url}>
+        {show.mail && <AppLine icon="mail">
           {p.mail_url ? <span className="app-line-main">{ext(p.mail_url, <>The shipping email in Pocket Mail</>)}</span>
             : <span className="app-line-main muted">{p.source === 'mail' ? 'Found in your email' : 'Shipping emails about it update the journey by themselves.'}</span>}
-        </AppLine>
-        {settings.calendar_sync && ok('calendar') && p.expected_on && active(p) && <div className="app-line"><span className="list-ico sm"><Icon name="calendar" size={14} /></span><span className="grow muted small">On your calendar on {fmtDate(p.expected_on)}{p.return_by ? `, and the return deadline on ${fmtDate(p.return_by)}` : ''}.</span></div>}
+        </AppLine>}
+        {show.calendar && <div className="app-line"><span className="list-ico sm"><Icon name="calendar" size={14} /></span><span className="grow muted small">On your calendar on {fmtDate(p.expected_on)}{p.return_by ? `, and the return deadline on ${fmtDate(p.return_by)}` : ''}.</span></div>}
       </div>
-      {anyOff && !coreOn && <CoreHint className="mt" />}
       {pick === 'wish' && <PickModal<Wish> title="Which wish is this?" icon="gift" path={q => linkURL('wishlist', { q })} initialQ="" empty="No open wishes match."
         note={settings.wishlist_bought && <p className="muted small">Pocket Wishlist marks the wish bought.</p>}
         render={w => ({ label: w.title, sub: [w.store, w.status].filter(Boolean).join(' · '), side: w.price ? money(w.price, w.currency) : '' })}
@@ -329,13 +337,17 @@ function LinkedApps({ p, onSaved }: { p: Parcel; onSaved: (p: Parcel) => void })
 
 const active = (p: Parcel) => isActive(p)
 
-function Papers({ p, onChanged }: { p: Parcel; onChanged: () => void }) {
+type PaperLink = { url: string; title: string } | null
+
+// Papers shows when Pocket Documents works for this person, when the parcel
+// already has papers, or while a link is being added (More → Add a paper link).
+function Papers({ p, onChanged, link, setLink }: { p: Parcel; onChanged: () => void; link: PaperLink; setLink: (l: PaperLink) => void }) {
   const { settings } = useApp()
   const { toast } = useToast()
   const [pick, setPick] = useState(false)
-  const [link, setLink] = useState<{ url: string; title: string } | null>(null)
   const docsOk = !!settings?.documents_configured
   const atts = p.attachments || []
+  if (!docsOk && atts.length === 0 && !link) return null
   const add = async (body: Record<string, unknown>) => { try { await api.post<Attachment>(`${V1}/attachments`, { parcel_id: p.id, ...body }); onChanged(); toast('Added') } catch (e) { toast(errMsg(e), 'err') } }
   return (
     <Card title="Papers" sub="The invoice, customs papers, the return label">
@@ -353,11 +365,10 @@ function Papers({ p, onChanged }: { p: Parcel; onChanged: () => void }) {
         </form>
       ) : (
         <div className="row wrap">
-          <button type="button" className="btn sm" disabled={!docsOk} onClick={() => setPick(true)} title={docsOk ? '' : 'Connect Pocket Documents in Settings → Connected apps'}><Icon name="file" size={14} />From Pocket Documents</button>
+          {docsOk && <button type="button" className="btn sm" onClick={() => setPick(true)}><Icon name="file" size={14} />From Pocket Documents</button>}
           <button type="button" className="btn sm" onClick={() => setLink({ url: '', title: '' })}><Icon name="link" size={14} />Add a link</button>
         </div>
       )}
-      {!docsOk && !link && <p className="muted small mt">{settings?.documents_detail ? `Pocket Documents: ${settings.documents_detail}` : 'Connect Pocket Documents to keep papers from your archive here.'}</p>}
       {pick && <PickModal<DocumentItem> title="Choose a document" icon="file" path={q => linkURL('documents', { q })} initialQ={p.shop || p.title} empty="No document matches."
         render={d => ({ label: d.title || d.original_name, sub: [d.correspondent_name, d.document_type_name, d.created && fmtDate(d.created)].filter(Boolean).join(' · ') })}
         onPick={async d => { setPick(false); await add({ kind: 'document', ref: d.id, title: d.title || d.original_name }) }} onClose={() => setPick(false)} />}
