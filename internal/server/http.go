@@ -114,6 +114,8 @@ func (s *Server) Router() http.Handler {
 			r.Get("/settings", s.handleGetSettings)
 			r.Put("/settings", s.handlePutSettings)
 			r.Get("/settings/system", s.handleSystemInfo)
+			r.Get("/sharing", s.handleGetSharing)
+			r.Put("/sharing", s.handlePutSharing)
 
 			r.Get("/tokens", s.handleListTokens)
 			r.Post("/tokens", s.handleCreateToken)

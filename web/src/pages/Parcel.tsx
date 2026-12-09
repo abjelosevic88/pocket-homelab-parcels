@@ -7,9 +7,9 @@ import { announceChange, useOnChange } from '../lib/data'
 import { ago, fmtDate, fmtDateTime, fmtISOTime } from '../lib/format'
 import { STATUS, arrivesText, deliveredText, isActive, localDay, money, returnText, sourceName, spacedNumber, followText } from '../lib/parcels'
 import type { AppSlug, Attachment, ContactItem, DocumentItem, MoneyTx, Parcel, ParcelEvent, ParcelItem, ReturnState, Wish } from '../lib/types'
-import { Card, Confirm, Field, Loading, MenuButton, Segmented, copyText, errMsg, useAsync, useToast } from '../components/ui'
+import { Card, Confirm, Field, Loading, MenuButton, Segmented, Switch, copyText, errMsg, useAsync, useToast } from '../components/ui'
 import { Icon } from '../components/icons'
-import { Stepper } from '../components/Rows'
+import { SharedBadge, Stepper } from '../components/Rows'
 import { ParcelModal, StepModal } from '../components/ParcelForms'
 import { PickModal, linkURL } from '../components/Pickers'
 import { useCrumb } from '../components/Layout'
@@ -37,6 +37,8 @@ export default function ParcelPage() {
   if (error) return <div className="callout danger"><Icon name="alert" size={15} />{error === 'not found' ? 'This parcel does not exist, or it is someone else’s.' : error}</div>
   if (!p) return <Loading />
   const active = isActive(p)
+  // someone else's parcel, shared with this person: look, check, take it in
+  const owner = p.shared_by || ''
   const run = async (key: string, fn: () => Promise<Parcel | { parcel: Parcel }>, ok?: string) => {
     setBusy(key)
     try { const r = await fn(); setData('parcel' in r ? r.parcel : r); if (ok) toast(ok); announceChange() } catch (e) { toast(errMsg(e), 'err') } finally { setBusy('') }
@@ -50,7 +52,7 @@ export default function ParcelPage() {
       if (r.changed) announceChange()
     } catch (e) { toast(errMsg(e), 'err') } finally { setBusy('') }
   }
-  const who = p.direction === 'out' ? (p.contact_name ? `To ${p.contact_name}` : 'Sent by you') : p.shop
+  const who = p.direction === 'out' ? (p.contact_name ? `To ${p.contact_name}` : owner ? `Sent by ${owner}` : 'Sent by you') : p.shop
   const sub = [who, p.carrier_name, p.order_number && `Order ${p.order_number}`].filter(Boolean).join(' · ')
   const when = active ? arrivesText(p) : deliveredText(p)
   return (
@@ -58,22 +60,23 @@ export default function ParcelPage() {
       <div className="detail-head">
         <span className={`detail-ico st-${p.status}${p.stale && active ? ' st-stale' : ''}`}><Icon name={STATUS[p.status]?.icon || 'package'} size={22} /></span>
         <div className="grow detail-title">
-          <h1><span className="ellipsis">{p.title}</span>{p.direction === 'out' && <span className="badge">sent</span>}{p.archived && <span className="badge">archived</span>}</h1>
+          <h1><span className="ellipsis">{p.title}</span>{p.direction === 'out' && <span className="badge">sent</span>}{p.archived && <span className="badge">archived</span>}{owner && <SharedBadge name={owner} />}</h1>
           {sub && <p className="muted">{sub}</p>}
         </div>
         <div className="row toolbar">
           {p.can_check && <button type="button" className="btn" onClick={check} disabled={busy === 'check'}><Icon name="refresh" size={15} className={busy === 'check' ? 'spin' : ''} /><span className="hide-xs">Check now</span></button>}
-          {active && <button type="button" className="btn primary" onClick={() => run('here', () => api.post(`${V1}/parcels/${p.id}/delivered`), 'Marked delivered')} disabled={!!busy}><Icon name="check" size={15} />It’s here</button>}
-          <button type="button" className="btn" onClick={() => setEdit(true)}><Icon name="edit" size={15} /><span className="hide-xs">Edit</span></button>
+          {active && <button type="button" className="btn primary" onClick={() => run('here', () => api.post(`${V1}/parcels/${p.id}/delivered`), owner ? `Marked delivered for ${owner}` : 'Marked delivered')} disabled={!!busy}><Icon name="check" size={15} />It’s here</button>}
+          {!owner && <><button type="button" className="btn" onClick={() => setEdit(true)}><Icon name="edit" size={15} /><span className="hide-xs">Edit</span></button>
           <MenuButton label="More" align="right" width={210} items={[
             { label: 'Add a step', icon: 'plus', onSelect: () => setStep(true) },
             { label: 'Add a paper link', icon: 'link', onSelect: () => setPaperLink({ url: '', title: '' }) },
             { label: p.archived ? 'Back to the list' : 'Archive', icon: 'archive', onSelect: () => run('arch', () => api.put(`${V1}/parcels/${p.id}`, { archived: !p.archived }), p.archived ? 'Back in the list' : 'Archived') },
             'sep',
             { label: 'Delete', icon: 'trash', danger: true, onSelect: () => setDel(true) },
-          ]}><Icon name="more" size={18} /></MenuButton>
+          ]}><Icon name="more" size={18} /></MenuButton></>}
         </div>
       </div>
+      {owner && <div className="callout info"><Icon name="users" size={15} /><div><b>{owner}’s parcel</b>, shared with you. You can follow it, ask the carrier now and mark it delivered when you take it in; {owner} hears about it. Changing it stays with {owner}.</div></div>}
 
       <Card className="status-card">
         <Stepper p={p} />
@@ -90,19 +93,20 @@ export default function ParcelPage() {
           {p.tracking_url && <a className="btn ghost sm" href={p.tracking_url} target="_blank" rel="noreferrer"><Icon name="external" size={14} />Open on {p.carrier_name && p.tracking_url.indexOf('17track') < 0 ? `the ${p.carrier_name} site` : '17TRACK'}</a>}
         </div>}
         {p.check_error ? <div className="callout warn mt"><Icon name="alert" size={15} /><span>{p.check_error}</span></div>
-          : active && <p className="muted small check-line">{p.can_check ? `${followText(p.check_with, true)}${p.checked_at ? ` Last checked ${ago(p.checked_at)}.` : ''}` : followText(p.check_with, !!p.tracking_number, !!settings?.mail_configured)}{!p.can_check && p.tracking_number && <> <Link to="/settings/tracking">Tracking settings</Link></>}</p>}
+          : active && !(owner && !p.can_check) && <p className="muted small check-line">{p.can_check ? `${followText(p.check_with, true)}${p.checked_at ? ` Last checked ${ago(p.checked_at)}.` : ''}` : followText(p.check_with, !!p.tracking_number, !!settings?.mail_configured)}{!p.can_check && p.tracking_number && <> <Link to="/settings/tracking">Tracking settings</Link></>}</p>}
       </Card>
 
       <div className="home-grid">
-        <Card title="Journey" sub={p.events?.length ? `${p.events.length} ${p.events.length === 1 ? 'step' : 'steps'}, newest first` : undefined} actions={<button type="button" className="btn ghost sm" onClick={() => setStep(true)}><Icon name="plus" size={14} />Add a step</button>}>
-          <Timeline p={p} onChanged={reload} />
+        <Card title="Journey" sub={p.events?.length ? `${p.events.length} ${p.events.length === 1 ? 'step' : 'steps'}, newest first` : undefined} actions={!owner && <button type="button" className="btn ghost sm" onClick={() => setStep(true)}><Icon name="plus" size={14} />Add a step</button>}>
+          <Timeline p={p} onChanged={reload} readOnly={!!owner} />
         </Card>
         <div className="stack">
           {p.items && p.items.length > 0 && <Contents items={p.items} shop={p.shop} />}
           <Facts p={p} />
-          {(p.return_by || (p.direction === 'in' && p.status === 'delivered')) && <ReturnCard p={p} onSaved={setData} onEdit={() => setEdit(true)} />}
-          <LinkedApps p={p} onSaved={setData} />
-          <Papers p={p} onChanged={reload} link={paperLink} setLink={setPaperLink} />
+          {!owner && p.shared_with && p.shared_with.length > 0 && <SharingCard p={p} onSaved={setData} />}
+          {!owner && (p.return_by || (p.direction === 'in' && p.status === 'delivered')) && <ReturnCard p={p} onSaved={setData} onEdit={() => setEdit(true)} />}
+          {!owner && <LinkedApps p={p} onSaved={setData} />}
+          {!owner && <Papers p={p} onChanged={reload} link={paperLink} setLink={setPaperLink} />}
           {p.notes && <Card title="Notes"><p className="notes">{p.notes}</p></Card>}
         </div>
       </div>
@@ -173,7 +177,7 @@ function Contents({ items, shop }: { items: ParcelItem[]; shop: string }) {
   )
 }
 
-function Timeline({ p, onChanged }: { p: Parcel; onChanged: () => void }) {
+function Timeline({ p, onChanged, readOnly }: { p: Parcel; onChanged: () => void; readOnly?: boolean }) {
   const { toast } = useToast()
   const evs = p.events || []
   if (evs.length === 0) return <p className="muted">{p.tracking_number ? 'No steps yet. They appear here as the carrier, your email or you report them.' : 'No steps yet. Add them yourself, or mark it delivered when it arrives.'}</p>
@@ -198,7 +202,7 @@ function Timeline({ p, onChanged }: { p: Parcel; onChanged: () => void }) {
                   {e.status !== 'in_transit' && !dayOnly(e) && <span>· {STATUS[e.status]?.label}</span>}
                 </div>
               </div>
-              {e.source === 'manual' && <button type="button" className="btn ghost icon-only sm" aria-label="Remove this step" title="Remove this step"
+              {e.source === 'manual' && !readOnly && <button type="button" className="btn ghost icon-only sm" aria-label="Remove this step" title="Remove this step"
                 onClick={async () => { try { await api.del(`${V1}/events/${e.id}`); onChanged(); toast('Step removed') } catch (err) { toast(errMsg(err), 'err') } }}><Icon name="x" size={14} /></button>}
             </li>
           </React.Fragment>
@@ -220,9 +224,30 @@ function Facts({ p }: { p: Parcel }) {
   if (p.expected_on) rows.push(['Expected', `${fmtDate(p.expected_on)}${p.expected_until ? ` – ${fmtDate(p.expected_until)}` : ''}${p.expected_manual ? ' (your date)' : ''}`])
   if (p.delivered_at) rows.push(['Delivered', fmtDateTime(p.delivered_at)])
   if (p.days != null) rows.push([p.status === 'delivered' ? 'Took' : 'On the way for', p.days === 1 ? '1 day' : `${p.days} days`])
-  rows.push(['Added', `${fmtDate(localDay(p.created_at))} · ${ADDED_BY[p.source] || `by ${sourceName(p.source)}`}`])
+  const added = p.shared_by && p.source === 'manual' ? `by ${p.shared_by}` : ADDED_BY[p.source] || `by ${sourceName(p.source)}`
+  rows.push(['Added', `${fmtDate(localDay(p.created_at))} · ${added}`])
   if (p.provider) rows.push(['Followed by', PROVIDER[p.provider] || p.provider])
   return <Card title="Details"><dl className="facts">{rows.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl></Card>
+}
+
+// "Ana", "Ana and Marko", "Ana, Marko and Iva"
+const names = (l: string[]) => l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`
+
+/** Who else sees this parcel (Settings → Sharing), and keeping it from them. */
+function SharingCard({ p, onSaved }: { p: Parcel; onSaved: (p: Parcel) => void }) {
+  const { toast } = useToast()
+  const who = names(p.shared_with || [])
+  const set = async (v: boolean) => { try { onSaved(await api.put<Parcel>(`${V1}/parcels/${p.id}`, { private: v })); announceChange(); toast(v ? `Kept from ${who}` : `${who} can see it again`) } catch (e) { toast(errMsg(e), 'err') } }
+  return (
+    <Card title="Shared">
+      <div className="share-line">
+        <Icon name={p.private ? 'lock' : 'users'} size={16} className="muted" />
+        <span className="grow small">{p.private ? <>Only you see it. {who} {p.shared_with!.length === 1 ? 'sees' : 'see'} your other parcels.</> : <>{who} {p.shared_with!.length === 1 ? 'sees' : 'see'} it too, like your other parcels.</>}</span>
+        <Switch checked={p.private} onChange={set} label="Keep this one private" size="sm" />
+      </div>
+      <p className="muted small mt">Keep it private for a present. Who sees your parcels: <Link to="/settings/sharing">Settings → Sharing</Link>.</p>
+    </Card>
+  )
 }
 
 function ReturnCard({ p, onSaved, onEdit }: { p: Parcel; onSaved: (p: Parcel) => void; onEdit: () => void }) {

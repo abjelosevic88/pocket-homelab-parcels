@@ -316,6 +316,7 @@ func (s *Server) afterStatus(ctx context.Context, uid int64, before store.Parcel
 	st, _ := s.store.GetSettings(ctx, uid)
 	if source != "manual" {
 		s.pushStatus(ctx, uid, st, p)
+		s.pushSharedSoon(uid, *p, 0)
 	}
 	if p.Status == track.StatusPickup && st.TasksPickup && p.TaskID == nil && p.Direction == "in" {
 		s.pickupTaskSoon(uid, p.ID)
@@ -352,6 +353,14 @@ func (s *Server) pushStatus(ctx context.Context, uid int64, st store.Settings, p
 	}
 	_ = s.store.SetNotified(ctx, uid, p.ID, p.Status, "")
 	p.NotifiedStatus = p.Status
+	n := notify.New(st.NotifyURL, st.NotifyFormat)
+	if err := n.Send(ctx, statusMessage(*p, s.parcelURL(p.ID))); err != nil {
+		s.log.Warn("notify", "user", uid, "err", err)
+	}
+}
+
+// statusMessage is the push for a parcel's new status.
+func statusMessage(p store.Parcel, link string) notify.Message {
 	title := p.Title + ": " + strings.ToLower(track.StatusLabel(p.Status))
 	body := firstNonEmpty(p.StatusText, track.StatusLabel(p.Status))
 	if p.Location != "" && !strings.Contains(body, p.Location) {
@@ -369,10 +378,7 @@ func (s *Server) pushStatus(ctx context.Context, uid int64, st store.Settings, p
 	case track.StatusException, track.StatusReturned, track.StatusExpired:
 		prio = "warning"
 	}
-	n := notify.New(st.NotifyURL, st.NotifyFormat)
-	if err := n.Send(ctx, notify.Message{Title: title, Body: body, Priority: prio, Tags: []string{"package"}, Link: s.parcelURL(p.ID)}); err != nil {
-		s.log.Warn("notify", "user", uid, "err", err)
-	}
+	return notify.Message{Title: title, Body: body, Priority: prio, Tags: []string{"package"}, Link: link}
 }
 
 // moved sends a push for new steps that did not change the status (only

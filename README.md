@@ -43,6 +43,7 @@
 - **Parcels you send**: to a contact, with the post office's number, followed the same way.
 - **No number?** A sofa the shop delivers itself: give it a name and a day.
 - **Everyone their own**: each person has their own parcels, settings, keys and connections; admins see no one else's.
+- **Shared at home**: one setting (Settings → Sharing) lets your partner, a Pocket Core space or everyone at home see all your parcels, now and later, so whoever is home knows what is coming. They see your name on them, can ask the carrier and mark one delivered (you get a push), and can have their own pushes for yours. Changing them stays with you; prices only if you say so; keep a present private with one switch.
 - **Export and import** as JSON (idempotent), CSV, a whole-database backup for admins.
 
 ## Run it

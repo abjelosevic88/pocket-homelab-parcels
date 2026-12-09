@@ -6,7 +6,7 @@ import { useApp } from '../lib/app-context'
 import { announceChange } from '../lib/data'
 import { STATUS, STATUS_ORDER, followText, moneyInput, parseMoney } from '../lib/parcels'
 import type { Carrier, Detect, Parcel, Status } from '../lib/types'
-import { Field, Modal, Segmented, errMsg, useAsync, useDebounce, useToast } from './ui'
+import { Field, Modal, Segmented, Switch, errMsg, useAsync, useDebounce, useToast } from './ui'
 import { Select } from './Select'
 import { Icon } from './icons'
 
@@ -34,8 +34,10 @@ export function ParcelModal({ parcel, initialNumber = '', onClose, onSaved }: { 
     shop: parcel?.shop || '', contact_name: parcel?.contact_name || '', carrier: parcel?.carrier || '', order_number: parcel?.order_number || '',
     ordered_on: parcel?.ordered_on || '', price: moneyInput(parcel?.price), extra_cost: moneyInput(parcel?.extra_cost), currency: parcel?.currency || settings?.currency || 'EUR',
     expected_on: parcel?.expected_manual ? parcel.expected_on : '', expected_until: parcel?.expected_manual ? parcel.expected_until : '',
-    return_by: parcel?.return_by || '', notes: parcel?.notes || '',
+    return_by: parcel?.return_by || '', notes: parcel?.notes || '', private: !!parcel?.private,
   }))
+  // sharing is on: a parcel can be kept from the people who see the others
+  const sharing = !!settings?.share_with || !!parcel?.private
   const [more, setMore] = useState(editing)
   const [busy, setBusy] = useState(false)
   const [dup, setDup] = useState<{ id: number; title?: string } | null>(null)
@@ -65,6 +67,7 @@ export function ParcelModal({ parcel, initialNumber = '', onClose, onSaved }: { 
       tracking_number: f.tracking_number, title: f.title, direction: f.direction, carrier: f.carrier, order_number: f.order_number, ordered_on: f.ordered_on,
       price, extra_cost: extra, currency: f.currency, return_by: f.return_by, notes: f.notes,
     }
+    if (sharing) body.private = f.private
     if (f.direction === 'out') { body.contact_name = f.contact_name; body.shop = f.shop } else body.shop = f.shop
     if (f.expected_on || f.expected_until || (editing && parcel?.expected_manual)) { body.expected_on = f.expected_on; body.expected_until = f.expected_until }
     if (!editing) for (const k of Object.keys(body)) if (body[k] === '' || body[k] === null) delete body[k]
@@ -132,6 +135,10 @@ export function ParcelModal({ parcel, initialNumber = '', onClose, onSaved }: { 
           <Field label="Last day to send it back" help="You get a reminder three days before and on the day."><input type="date" value={f.return_by} onChange={e => set('return_by', e.target.value)} /></Field>
           <Field label="Notes"><textarea rows={3} value={f.notes} onChange={e => set('notes', e.target.value)} /></Field>
         </>}
+        {sharing && <label className="private-row">
+          <Switch checked={f.private} onChange={v => set('private', v)} label="Keep it private" />
+          <span className="grow"><b>Keep it private</b><span className="muted small"> Only you see it, not the people you share your parcels with (a present).</span></span>
+        </label>}
         <div className="form-actions"><span className="grow" /><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy}>{busy ? 'Saving…' : editing ? 'Save' : 'Add parcel'}</button></div>
       </form>
     </Modal>

@@ -38,6 +38,10 @@ type parcelView struct {
 	ContactURL string `json:"contact_url,omitempty"`
 	CanCheck   bool   `json:"can_check"` // a tracking service follows it
 	CheckWith  string `json:"check_with,omitempty"`
+
+	// sharing (sharing.go)
+	SharedBy   string   `json:"shared_by,omitempty"`   // someone else's parcel: their name
+	SharedWith []string `json:"shared_with,omitempty"` // own parcel (detail): who else sees parcels like it
 }
 
 func (s *Server) view(p store.Parcel, st store.Settings, now time.Time) parcelView {
@@ -101,6 +105,7 @@ func (s *Server) detail(ctx context.Context, uid int64, p *store.Parcel) parcelV
 	v.TaskURL = link(appTasks, p.TaskID, "/?task=%d")
 	v.ReturnURL = link(appTasks, p.ReturnTaskID, "/?task=%d")
 	v.ContactURL = link(appContacts, p.ContactID, "/?contact=%d")
+	v.SharedWith = shareeNames(s.sharees(ctx, uid))
 	return v
 }
 
@@ -114,8 +119,12 @@ func (s *Server) handleListParcels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
 	q := r.URL.Query()
-	f := store.ParcelFilter{View: q.Get("view"), Q: q.Get("q"), Shop: q.Get("shop"), Carrier: q.Get("carrier"), Direction: q.Get("direction"),
-		Status: q.Get("status"), Limit: queryInt(r, "limit"), Offset: queryInt(r, "offset")}
+	l := s.lister(ctx)
+	f := l.filter(store.ParcelFilter{View: q.Get("view"), Q: q.Get("q"), Shop: q.Get("shop"), Carrier: q.Get("carrier"), Direction: q.Get("direction"),
+		Status: q.Get("status"), Whose: q.Get("whose"), Limit: queryInt(r, "limit"), Offset: queryInt(r, "offset")})
+	if f.Whose != "mine" && f.Whose != "shared" {
+		f.Whose = ""
+	}
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 200
 	}
@@ -124,29 +133,27 @@ func (s *Server) handleListParcels(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err, "parcels")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"parcels": s.views(ctx, uid, ps), "total": total})
+	writeJSON(w, http.StatusOK, map[string]any{"parcels": l.views(ps), "total": total, "shared": len(l.by) > 0})
 }
 
 func (s *Server) handleGetParcel(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	uid := actorID(ctx)
-	p, err := s.store.GetParcel(ctx, uid, idParam(r, "id"))
+	p, by, err := s.visibleParcel(ctx, idParam(r, "id"))
 	if err != nil {
 		s.fail(w, err, "parcel")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.detail(ctx, uid, p))
+	writeJSON(w, http.StatusOK, s.detailFor(ctx, p, by))
 }
 
 func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	uid := actorID(ctx)
-	id := idParam(r, "id")
-	if _, err := s.store.GetParcel(ctx, uid, id); err != nil {
+	p, _, err := s.visibleParcel(ctx, idParam(r, "id"))
+	if err != nil {
 		s.fail(w, err, "parcel")
 		return
 	}
-	ev, err := s.store.ListEvents(ctx, uid, id)
+	ev, err := s.store.ListEvents(ctx, p.UserID, p.ID)
 	if err != nil {
 		s.fail(w, err, "events")
 		return
@@ -184,6 +191,7 @@ type parcelInput struct {
 	MoneyTxLabel   *string `json:"money_tx_label"`
 	MailMessageID  *int64  `json:"mail_message_id"`
 	ExternalID     *string `json:"external_id"`
+	Private        *bool   `json:"private"`
 }
 
 // apply checks an input and copies it onto p; keys says which were sent.
@@ -332,6 +340,9 @@ func (in parcelInput) apply(p *store.Parcel, keys map[string]bool) error {
 	}
 	id("mail_message_id", &p.MailMessageID, in.MailMessageID)
 	str("external_id", &p.ExternalID, in.ExternalID, 120)
+	if keys["private"] && in.Private != nil {
+		p.Private = *in.Private
+	}
 	return nil
 }
 
@@ -517,12 +528,18 @@ func (s *Server) handleDeleteParcel(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleDelivered marks a parcel delivered by hand ("It's here").
+// Someone the parcel is shared with may do it too: the owner gets a push
+// (and the step says who).
 func (s *Server) handleDelivered(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	uid := actorID(ctx)
-	p, err := s.store.GetParcel(ctx, uid, idParam(r, "id"))
+	p, by, err := s.visibleParcel(ctx, idParam(r, "id"))
 	if err != nil {
 		s.fail(w, err, "parcel")
+		return
+	}
+	uid := p.UserID
+	if by != nil && linkApp(ctx) != "" {
+		writeErr(w, http.StatusForbidden, "this app may mark only the person's own parcels delivered")
 		return
 	}
 	var in struct {
@@ -538,6 +555,9 @@ func (s *Server) handleDelivered(w http.ResponseWriter, r *http.Request) {
 	if p.Status != track.StatusDelivered {
 		before := *p
 		ev := track.Event{At: at.Format(time.RFC3339), Status: track.StatusDelivered, Description: "Delivered (marked by you)"}
+		if by != nil {
+			ev.Description = "Delivered (marked by " + firstName(*userFrom(ctx)) + ")"
+		}
 		_, _ = s.addEvents(ctx, uid, p, "manual", []track.Event{ev})
 		p.Status, p.StatusText, p.StatusAt, p.DeliveredAt, p.Location = track.StatusDelivered, ev.Description, ev.At, ev.At, ""
 		if err := s.store.UpdateParcel(ctx, uid, p); err != nil {
@@ -545,10 +565,16 @@ func (s *Server) handleDelivered(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.afterStatus(ctx, uid, before, p, "manual")
+		if by != nil {
+			// the owner hears that it came, and the others it is shared with
+			st, _ := s.store.GetSettings(ctx, uid)
+			s.pushStatus(ctx, uid, st, p)
+			s.pushSharedSoon(uid, *p, actorID(ctx))
+		}
 		s.syncCalendarSoon(uid)
 	}
 	p, _ = s.store.GetParcel(ctx, uid, p.ID)
-	writeJSON(w, http.StatusOK, s.detail(ctx, uid, p))
+	writeJSON(w, http.StatusOK, s.detailFor(ctx, p, by))
 }
 
 // handleAddEvent adds a step by hand (or from another app): "Picked up from
@@ -637,19 +663,20 @@ func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleCheck asks the tracking service now.
+// A parcel shared with the person is asked about with the owner's tracking.
 func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	uid := actorID(ctx)
-	p, err := s.store.GetParcel(ctx, uid, idParam(r, "id"))
+	p, by, err := s.visibleParcel(ctx, idParam(r, "id"))
 	if err != nil {
 		s.fail(w, err, "parcel")
 		return
 	}
+	uid := p.UserID
 	cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	changed, err := s.checkParcel(cctx, uid, p)
 	p, _ = s.store.GetParcel(ctx, uid, p.ID)
-	out := map[string]any{"parcel": s.detail(ctx, uid, p), "changed": changed}
+	out := map[string]any{"parcel": s.detailFor(ctx, p, by), "changed": changed}
 	if err != nil {
 		out["error"] = err.Error()
 	}
@@ -754,17 +781,18 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	st, _ := s.store.GetSettings(ctx, uid)
-	active, _, err := s.store.ListParcels(ctx, uid, store.ParcelFilter{View: "active"})
+	l := s.lister(ctx)
+	st := l.st
+	active, _, err := s.store.ListParcels(ctx, uid, l.filter(store.ParcelFilter{View: "active"}))
 	if err != nil {
 		s.fail(w, err, "overview")
 		return
 	}
-	now := time.Now()
+	now := l.now
 	today := now.Format("2006-01-02")
 	var needs, coming, problems []parcelView
 	for _, p := range active {
-		v := s.view(p, st, now)
+		v := l.view(p)
 		switch {
 		case p.Status == track.StatusOutForDelivery || p.Status == track.StatusPickup || (v.ArrivesIn != nil && *v.ArrivesIn == 0):
 			needs = append(needs, v)
@@ -774,11 +802,11 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			coming = append(coming, v)
 		}
 	}
-	done, _, _ := s.store.ListParcels(ctx, uid, store.ParcelFilter{View: "delivered", Limit: 8})
+	done, _, _ := s.store.ListParcels(ctx, uid, l.filter(store.ParcelFilter{View: "delivered", Limit: 8}))
 	var recent []parcelView
 	for _, p := range done {
 		if t := track.ParseTime(firstNonEmpty(p.DeliveredAt, p.StatusAt)); !t.IsZero() && now.Sub(t) < 10*24*time.Hour {
-			recent = append(recent, s.view(p, st, now))
+			recent = append(recent, l.view(p))
 		}
 	}
 	returns, _, _ := s.store.ListParcels(ctx, uid, store.ParcelFilter{View: "returns", Limit: 10})
@@ -793,6 +821,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"date": today, "needs_you": nonNil(needs), "on_the_way": nonNil(coming), "problems": nonNil(problems), "recent": nonNil(recent),
 		"returns": s.views(ctx, uid, returns), "finds": s.store.CountFinds(ctx, uid),
+		"shared":   len(l.by) > 0,
 		"counts":   map[string]int{"active": len(active), "needs_you": len(needs), "on_the_way": len(coming), "problems": len(problems), "returns": len(returns), "delivered_month": deliveredMonth},
 		"tracking": map[string]any{"cainiao": st.TrackCainiao, "seventeen": st.Track17Key != ""},
 	})
@@ -819,13 +848,14 @@ func localDate(at string) string {
 func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	st, _ := s.store.GetSettings(ctx, uid)
-	active, _, err := s.store.ListParcels(ctx, uid, store.ParcelFilter{View: "active"})
+	l := s.lister(ctx)
+	st := l.st
+	active, _, err := s.store.ListParcels(ctx, uid, l.filter(store.ParcelFilter{View: "active"}))
 	if err != nil {
 		s.fail(w, err, "summary")
 		return
 	}
-	now := time.Now()
+	now := l.now
 	type line struct {
 		ID         int64  `json:"id"`
 		Title      string `json:"title"`
@@ -838,13 +868,14 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		ExpectedOn string `json:"expected_on,omitempty"`
 		ReturnBy   string `json:"return_by,omitempty"`
 		URL        string `json:"url"`
+		SharedBy   string `json:"shared_by,omitempty"` // someone else's parcel, shared with the person
 	}
 	mk := func(v parcelView) line {
-		return line{v.ID, v.Title, v.Shop, v.CarrierName, v.Status, v.StatusLabel, v.StatusText, v.Location, v.ExpectedOn, v.ReturnBy, v.URL}
+		return line{v.ID, v.Title, v.Shop, v.CarrierName, v.Status, v.StatusLabel, v.StatusText, v.Location, v.ExpectedOn, v.ReturnBy, v.URL, v.SharedBy}
 	}
 	out := map[string][]line{"today": {}, "pickup": {}, "problems": {}, "on_the_way": {}, "returns_due": {}, "delivered_today": {}}
 	for _, p := range active {
-		v := s.view(p, st, now)
+		v := l.view(p)
 		switch {
 		case p.Status == track.StatusPickup:
 			out["pickup"] = append(out["pickup"], mk(v))
@@ -862,10 +893,10 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 			out["returns_due"] = append(out["returns_due"], mk(s.view(p, st, now)))
 		}
 	}
-	done, _, _ := s.store.ListParcels(ctx, uid, store.ParcelFilter{View: "delivered", Limit: 20})
+	done, _, _ := s.store.ListParcels(ctx, uid, l.filter(store.ParcelFilter{View: "delivered", Limit: 20}))
 	for _, p := range done {
 		if localDate(p.DeliveredAt) == now.Format("2006-01-02") {
-			out["delivered_today"] = append(out["delivered_today"], mk(s.view(p, st, now)))
+			out["delivered_today"] = append(out["delivered_today"], mk(l.view(p)))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"date": now.Format("2006-01-02"), "counts": map[string]int{
@@ -937,12 +968,13 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	ps, _, err := s.store.ListParcels(ctx, uid, store.ParcelFilter{View: "all", Q: q, Limit: limit})
+	l := s.lister(ctx)
+	ps, _, err := s.store.ListParcels(ctx, uid, l.filter(store.ParcelFilter{View: "all", Q: q, Limit: limit}))
 	if err != nil {
 		s.fail(w, err, "search")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"parcels": s.views(ctx, uid, ps)})
+	writeJSON(w, http.StatusOK, map[string]any{"parcels": l.views(ps)})
 }
 
 // handleStats: parcels per month, how long they took, per shop and carrier,

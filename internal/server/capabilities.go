@@ -86,7 +86,8 @@ func (s *Server) pocketSearch(r *http.Request, q string, limit int) ([]core.Sear
 	}
 	ctx := r.Context()
 	uid := actorID(ctx)
-	found, _, err := s.store.ListParcels(ctx, uid, store.ParcelFilter{View: "all", Q: q, Limit: limit})
+	l := s.lister(ctx)
+	found, _, err := s.store.ListParcels(ctx, uid, l.filter(store.ParcelFilter{View: "all", Q: q, Limit: limit}))
 	if err != nil {
 		return nil, err
 	}
@@ -115,13 +116,12 @@ func (s *Server) pocketSearch(r *http.Request, q string, limit int) ([]core.Sear
 			}
 		}
 	}
-	st, _ := s.store.GetSettings(ctx, uid)
-	now := time.Now()
+	now := l.now
 	has := func(v string) bool { return v != "" && strings.Contains(strings.ToLower(v), lq) }
 	number := strings.ToLower(strings.ReplaceAll(q, " ", ""))
 	out := make([]core.SearchItem, 0, len(found))
 	for _, p := range found {
-		v := s.view(p, st, now)
+		v := l.view(p)
 		score := 1.0
 		switch {
 		case has(p.Title):
@@ -129,7 +129,7 @@ func (s *Server) pocketSearch(r *http.Request, q string, limit int) ([]core.Sear
 		case has(p.TrackingNumber) || strings.Contains(strings.ToLower(p.TrackingNumber), number) || has(p.Shop) || has(v.CarrierName):
 			score = 2
 		}
-		out = append(out, core.SearchItem{ID: itoa(p.ID), Title: p.Title, Snippet: parcelSnippet(v, now), Kind: parcelKind(p),
+		out = append(out, core.SearchItem{ID: itoa(p.ID), Title: p.Title, Snippet: sharedSnippet(v, parcelSnippet(v, now)), Kind: parcelKind(p),
 			Date: firstNonEmpty(p.StatusAt, p.UpdatedAt), URL: parcelPath(p.ID), Score: score})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Score > out[j].Score })
@@ -351,16 +351,16 @@ func arrivalWords(v parcelView, now time.Time) string {
 func (s *Server) pocketWidget(r *http.Request) (*core.WidgetData, error) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	active, _, err := s.store.ListParcels(ctx, uid, store.ParcelFilter{View: "active", Limit: 500})
+	l := s.lister(ctx)
+	active, _, err := s.store.ListParcels(ctx, uid, l.filter(store.ParcelFilter{View: "active", Limit: 500}))
 	if err != nil || len(active) == 0 {
 		return nil, err
 	}
-	st, _ := s.store.GetSettings(ctx, uid)
-	now := time.Now()
+	now := l.now
 	var needs, problems, coming []parcelView
 	nOut, nPickup, nToday, nProblem, nQuiet := 0, 0, 0, 0, 0
 	for _, p := range active {
-		v := s.view(p, st, now)
+		v := l.view(p)
 		switch {
 		case p.Status == track.StatusOutForDelivery:
 			nOut++
@@ -405,7 +405,7 @@ func (s *Server) pocketWidget(r *http.Request) (*core.WidgetData, error) {
 			if v.Status != track.StatusPickup {
 				detail = dots(detail, arrivalWords(v, now))
 			}
-			out.Items = append(out.Items, core.WidgetItem{ID: itoa(v.ID), Title: v.Title, Detail: detail, URL: parcelPath(v.ID)})
+			out.Items = append(out.Items, core.WidgetItem{ID: itoa(v.ID), Title: v.Title, Detail: sharedSnippet(v, detail), URL: parcelPath(v.ID)})
 		}
 	}
 	return out, nil

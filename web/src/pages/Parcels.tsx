@@ -19,6 +19,7 @@ export default function Parcels() {
   const view = (sp.get('view') as View) || 'active'
   const shop = sp.get('shop') || ''
   const dir = sp.get('direction') || ''
+  const whose = sp.get('whose') || ''
   const [q, setQ] = useState(sp.get('q') || '')
   const dq = useDebounce(q.trim(), 250)
   const setParam = (k: string, v: string) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }) }
@@ -27,8 +28,9 @@ export default function Parcels() {
     if (dq) p.set('q', dq)
     if (shop) p.set('shop', shop)
     if (dir) p.set('direction', dir)
-    return api.get<{ parcels: Parcel[]; total: number }>(`${V1}/parcels?${p}`)
-  }, [view, dq, shop, dir])
+    if (whose) p.set('whose', whose)
+    return api.get<{ parcels: Parcel[]; total: number; shared?: boolean }>(`${V1}/parcels?${p}`)
+  }, [view, dq, shop, dir, whose])
   const { data: shops } = useAsync(() => api.get<{ shops: string[] }>(`${V1}/shops`).then(r => r.shops), [])
   useOnChange(reload)
   const viewOptions = EXTRA[view] ? [...VIEWS, { value: view, label: EXTRA[view]! }] : VIEWS
@@ -43,9 +45,10 @@ export default function Parcels() {
         <div className="search-in input-ico"><Icon name="search" size={15} /><input value={q} onChange={e => { setQ(e.target.value); setParam('q', e.target.value.trim()) }} placeholder="Name, tracking number, shop, order…" aria-label="Search parcels" /></div>
         <Select ariaLabel="Shop" value={shop} onChange={v => setParam('shop', v)} placeholder="All shops" clearLabel="All shops" options={(shops || []).map(s => ({ value: s, label: s }))} />
         <Segmented size="sm" value={dir || 'all'} onChange={v => setParam('direction', v === 'all' ? '' : v)} options={[{ value: 'all', label: 'All' }, { value: 'in', label: 'Coming' }, { value: 'out', label: 'Sent' }]} label="Direction" />
+        {(data?.shared || whose) && <Segmented size="sm" value={whose || 'all'} onChange={v => setParam('whose', v === 'all' ? '' : v)} options={[{ value: 'all', label: 'Everyone’s' }, { value: 'mine', label: 'Mine' }, { value: 'shared', label: 'Shared with me' }]} label="Whose" />}
       </div>
       {error ? <div className="callout danger"><Icon name="alert" size={15} />{error}</div> : !data ? <Loading /> : data.parcels.length === 0 ? (
-        <Card><Empty title={dq || shop || dir ? 'Nothing matches' : view === 'active' ? 'Nothing on the way' : view === 'delivered' ? 'Nothing delivered lately' : 'Nothing here yet'} icon="package">
+        <Card><Empty title={dq || shop || dir || whose ? 'Nothing matches' : view === 'active' ? 'Nothing on the way' : view === 'delivered' ? 'Nothing delivered lately' : 'Nothing here yet'} icon="package">
           {view === 'active' && !dq && <button type="button" className="btn primary mt" onClick={() => openAdd()}><Icon name="plus" size={15} />Add a parcel</button>}
           {view === 'delivered' && <span>Delivered parcels move to the Archive after a while (Settings → General).</span>}
         </Empty></Card>

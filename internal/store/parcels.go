@@ -11,23 +11,23 @@ const parcelCols = `id, user_id, title, tracking_number, carrier, direction, sho
 	status, status_text, status_at, location, expected_on, expected_until, expected_manual, delivered_at, return_by, return_state, notes, archived,
 	provider, provider_ref, checked_at, next_check_at, check_error, source, external_id, mail_message_id,
 	wish_id, wish_title, money_tx_id, money_tx_label, extra_tx_id, inventory_item_id, contact_id, contact_name, task_id, return_task_id,
-	cal_event_id, cal_synced, return_event_id, return_synced, notified_status, notified_on, created_at, updated_at`
+	cal_event_id, cal_synced, return_event_id, return_synced, notified_status, notified_on, created_at, updated_at, private`
 
 type scanner interface{ Scan(...any) error }
 
 func scanParcel(row scanner) (*Parcel, error) {
 	var p Parcel
 	var price, extra, mail, wish, tx, xtx, inv, contact, task, rtask, cal, rcal sql.NullInt64
-	var manual, archived int
+	var manual, archived, private int
 	err := row.Scan(&p.ID, &p.UserID, &p.Title, &p.TrackingNumber, &p.Carrier, &p.Direction, &p.Shop, &p.OrderNumber, &p.OrderedOn, &price, &extra, &p.Currency,
 		&p.Status, &p.StatusText, &p.StatusAt, &p.Location, &p.ExpectedOn, &p.ExpectedUntil, &manual, &p.DeliveredAt, &p.ReturnBy, &p.ReturnState, &p.Notes, &archived,
 		&p.Provider, &p.ProviderRef, &p.CheckedAt, &p.NextCheckAt, &p.CheckError, &p.Source, &p.ExternalID, &mail,
 		&wish, &p.WishTitle, &tx, &p.MoneyTxLabel, &xtx, &inv, &contact, &p.ContactName, &task, &rtask,
-		&cal, &p.CalSynced, &rcal, &p.ReturnSynced, &p.NotifiedStatus, &p.NotifiedOn, &p.CreatedAt, &p.UpdatedAt)
+		&cal, &p.CalSynced, &rcal, &p.ReturnSynced, &p.NotifiedStatus, &p.NotifiedOn, &p.CreatedAt, &p.UpdatedAt, &private)
 	if err != nil {
 		return nil, notFound(err)
 	}
-	p.ExpectedManual, p.Archived = manual == 1, archived == 1
+	p.ExpectedManual, p.Archived, p.Private = manual == 1, archived == 1, private == 1
 	ptr := func(n sql.NullInt64) *int64 {
 		if !n.Valid {
 			return nil
@@ -83,14 +83,42 @@ type ParcelFilter struct {
 	Status    string
 	Limit     int
 	Offset    int
+	// Shared are the people whose parcels this person also sees (they
+	// share them with them): their parcels show too, except the ones kept
+	// private and the ones whose tracking number the person follows
+	// themselves. Empty: only the person's own.
+	Shared []int64
+	Whose  string // "" (own and shared) | mine | shared
+}
+
+// ownerWhere is the part of a list's WHERE that says whose parcels show.
+func ownerWhere(uid int64, f ParcelFilter) (string, []any) {
+	if len(f.Shared) == 0 || f.Whose == "mine" {
+		if f.Whose == "shared" {
+			return "0", nil
+		}
+		return "user_id = ?", []any{uid}
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(f.Shared)), ",")
+	args := make([]any, 0, len(f.Shared)+2)
+	for _, id := range f.Shared {
+		args = append(args, id)
+	}
+	args = append(args, uid)
+	shared := `(user_id IN (` + marks + `) AND private = 0 AND NOT (tracking_number != '' AND tracking_number IN
+		(SELECT tracking_number FROM parcels WHERE user_id = ? AND tracking_number != '')))`
+	if f.Whose == "shared" {
+		return shared, args
+	}
+	return "(user_id = ? OR " + shared + ")", append([]any{uid}, args...)
 }
 
 // ListParcels lists one person's parcels: active ones by what needs you
 // first (out for delivery, pick-up, problems) then soonest expected;
 // delivered ones newest first.
 func (s *Store) ListParcels(ctx context.Context, uid int64, f ParcelFilter) ([]Parcel, int, error) {
-	where := []string{"user_id = ?"}
-	args := []any{uid}
+	who, args := ownerWhere(uid, f)
+	where := []string{who}
 	order := `CASE status WHEN 'out_for_delivery' THEN 0 WHEN 'pickup' THEN 1 WHEN 'exception' THEN 2 ELSE 3 END,
 		CASE WHEN expected_on = '' THEN 1 ELSE 0 END, expected_on, COALESCE(NULLIF(status_at, ''), created_at) DESC, id DESC`
 	switch f.View {
@@ -158,34 +186,55 @@ func (s *Store) ListParcels(ctx context.Context, uid int64, f ParcelFilter) ([]P
 		return nil, 0, err
 	}
 	rows.Close()
-	if err := s.fillEventCounts(ctx, uid, out); err != nil {
+	if err := s.fillEventCounts(ctx, out); err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil
 }
 
-func (s *Store) fillEventCounts(ctx context.Context, uid int64, ps []Parcel) error {
+func (s *Store) fillEventCounts(ctx context.Context, ps []Parcel) error {
 	if len(ps) == 0 {
 		return nil
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT parcel_id, COUNT(1) FROM parcel_events WHERE user_id = ? GROUP BY parcel_id`, uid)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
 	n := map[int64]int{}
-	for rows.Next() {
-		var id int64
-		var c int
-		if err := rows.Scan(&id, &c); err != nil {
+	// in chunks: SQLite takes a limited number of ? in one statement
+	for start := 0; start < len(ps); start += 500 {
+		end := min(start+500, len(ps))
+		ids := make([]any, 0, end-start)
+		for _, p := range ps[start:end] {
+			ids = append(ids, p.ID)
+		}
+		rows, err := s.DB.QueryContext(ctx, `SELECT parcel_id, COUNT(1) FROM parcel_events WHERE parcel_id IN (`+
+			strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`) GROUP BY parcel_id`, ids...)
+		if err != nil {
 			return err
 		}
-		n[id] = c
+		for rows.Next() {
+			var id int64
+			var c int
+			if err := rows.Scan(&id, &c); err != nil {
+				rows.Close()
+				return err
+			}
+			n[id] = c
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
 	}
 	for i := range ps {
 		ps[i].EventCount = n[ps[i].ID]
 	}
-	return rows.Err()
+	return nil
+}
+
+// ParcelOwner says whose a parcel is and whether it is kept private.
+func (s *Store) ParcelOwner(ctx context.Context, id int64) (owner int64, private bool, err error) {
+	var p int
+	err = s.DB.QueryRowContext(ctx, `SELECT user_id, private FROM parcels WHERE id = ?`, id).Scan(&owner, &p)
+	return owner, p == 1, notFound(err)
 }
 
 // AllParcels is every parcel of a person, archived included (export, sync).
@@ -273,12 +322,12 @@ func (s *Store) CreateParcel(ctx context.Context, uid int64, p *Parcel, after ..
 	res, err := tx.ExecContext(ctx, `INSERT INTO parcels (user_id, title, tracking_number, carrier, direction, shop, order_number, ordered_on, price, extra_cost, currency,
 		status, status_text, status_at, location, expected_on, expected_until, expected_manual, delivered_at, return_by, return_state, notes, archived,
 		provider, provider_ref, checked_at, next_check_at, check_error, source, external_id, mail_message_id,
-		wish_id, wish_title, money_tx_id, money_tx_label, extra_tx_id, inventory_item_id, contact_id, contact_name, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?,?)`,
+		wish_id, wish_title, money_tx_id, money_tx_label, extra_tx_id, inventory_item_id, contact_id, contact_name, created_at, updated_at, private)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?,?,?)`,
 		uid, p.Title, p.TrackingNumber, p.Carrier, p.Direction, p.Shop, p.OrderNumber, p.OrderedOn, nullP(p.Price), nullP(p.ExtraCost), p.Currency,
 		p.Status, p.StatusText, p.StatusAt, p.Location, p.ExpectedOn, p.ExpectedUntil, boolInt(p.ExpectedManual), p.DeliveredAt, p.ReturnBy, p.ReturnState, p.Notes, boolInt(p.Archived),
 		p.Provider, p.ProviderRef, p.CheckedAt, p.NextCheckAt, p.CheckError, p.Source, p.ExternalID, nullI(p.MailMessageID),
-		nullI(p.WishID), p.WishTitle, nullI(p.MoneyTxID), p.MoneyTxLabel, nullI(p.ExtraTxID), nullI(p.InventoryItemID), nullI(p.ContactID), p.ContactName, now, now)
+		nullI(p.WishID), p.WishTitle, nullI(p.MoneyTxID), p.MoneyTxLabel, nullI(p.ExtraTxID), nullI(p.InventoryItemID), nullI(p.ContactID), p.ContactName, now, now, boolInt(p.Private))
 	if err != nil {
 		return conflict(err)
 	}
@@ -307,13 +356,13 @@ func (s *Store) UpdateParcel(ctx context.Context, uid int64, p *Parcel) error {
 		status=?, status_text=?, status_at=?, location=?, expected_on=?, expected_until=?, expected_manual=?, delivered_at=?, return_by=?, return_state=?, notes=?, archived=?,
 		provider=?, provider_ref=?, checked_at=?, next_check_at=?, check_error=?, mail_message_id=?,
 		wish_id=?, wish_title=?, money_tx_id=?, money_tx_label=?, extra_tx_id=?, inventory_item_id=?, contact_id=?, contact_name=?, task_id=?, return_task_id=?,
-		cal_synced='', return_synced='', updated_at=?
+		cal_synced='', return_synced='', private=?, updated_at=?
 		WHERE id=? AND user_id=?`,
 		p.Title, p.TrackingNumber, p.Carrier, p.Direction, p.Shop, p.OrderNumber, p.OrderedOn, nullP(p.Price), nullP(p.ExtraCost), p.Currency,
 		p.Status, p.StatusText, p.StatusAt, p.Location, p.ExpectedOn, p.ExpectedUntil, boolInt(p.ExpectedManual), p.DeliveredAt, p.ReturnBy, p.ReturnState, p.Notes, boolInt(p.Archived),
 		p.Provider, p.ProviderRef, p.CheckedAt, p.NextCheckAt, p.CheckError, nullI(p.MailMessageID),
 		nullI(p.WishID), p.WishTitle, nullI(p.MoneyTxID), p.MoneyTxLabel, nullI(p.ExtraTxID), nullI(p.InventoryItemID), nullI(p.ContactID), p.ContactName, nullI(p.TaskID), nullI(p.ReturnTaskID),
-		now, p.ID, uid)
+		boolInt(p.Private), now, p.ID, uid)
 	if err != nil {
 		return conflict(err)
 	}

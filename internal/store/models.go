@@ -49,6 +49,7 @@ type Parcel struct {
 	ReturnState     string `json:"return_state"`
 	Notes           string `json:"notes"`
 	Archived        bool   `json:"archived"`
+	Private         bool   `json:"private"` // kept out of sharing (Settings → Sharing)
 	Provider        string `json:"provider"`
 	ProviderRef     string `json:"-"`
 	CheckedAt       string `json:"checked_at"`
@@ -234,6 +235,13 @@ type Settings struct {
 	OpenAIKey     string `json:"openai_api_key"`
 	OpenAIModel   string `json:"openai_model"`
 	OpenAIBaseURL string `json:"openai_base_url"`
+
+	// Sharing: who else sees all of this person's parcels (except the ones
+	// kept private). "" nobody, "household" everyone at home, "space:<n>" a
+	// Pocket Core space, "user:<id>" one person on this Parcels (without Core).
+	ShareWith    string `json:"share_with"`
+	SharePrices  bool   `json:"share_prices"`  // they also see what things cost
+	NotifyShared bool   `json:"notify_shared"` // pushes for parcels others share with me
 }
 
 // SplitTags turns "a, b ,c" into clean lowercase tags.

@@ -4,20 +4,21 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, V1 } from '../lib/api'
 import { useApp } from '../lib/app-context'
 import { announceChange } from '../lib/data'
-import type { APIToken, AppSlug, CalendarItem, ConnMode, MoneyAccount, MoneyCategory, Picked, Settings as SettingsT, User } from '../lib/types'
+import type { APIToken, AppSlug, CalendarItem, ConnMode, MoneyAccount, MoneyCategory, Picked, Settings as SettingsT, Sharing, User } from '../lib/types'
 import { DATE_FORMATS, TIME_FORMATS, fmtBytes, fmtDateTime, plural, type DateFormat, type TimeFormat } from '../lib/format'
-import { Avatar, Confirm, CoreHint, Field, Loading, Modal, Segmented, SettingRow, Switch, Tabs, useAsync, useIsMobile, useToast } from '../components/ui'
+import { Avatar, Confirm, CoreHint, Field, Loading, Modal, Segmented, SettingRow, Switch, Tabs, errMsg, useAsync, useIsMobile, useToast } from '../components/ui'
 import { Icon } from '../components/icons'
 import { Select } from '../components/Select'
 import { ShortcutsSheet } from '../components/ShortcutsSheet'
 import { PocketModelSelect } from '../components/PocketModelSelect'
 
-type TabId = 'general' | 'tracking' | 'notifications' | 'email' | 'apps' | 'ai' | 'profile' | 'people' | 'tokens' | 'data' | 'about'
+type TabId = 'general' | 'tracking' | 'notifications' | 'sharing' | 'email' | 'apps' | 'ai' | 'profile' | 'people' | 'tokens' | 'data' | 'about'
 
 const TABS: { id: TabId; label: string; icon: string; sub: string }[] = [
   { id: 'general', label: 'General', icon: 'package', sub: 'Your currency, dates, when delivered parcels leave the list, and the app title.' },
   { id: 'tracking', label: 'Tracking', icon: 'route', sub: 'What follows your parcels by itself: free Cainiao tracking for AliExpress parcels, and 17TRACK for every other carrier.' },
   { id: 'notifications', label: 'Notifications', icon: 'bell', sub: 'A push when a parcel is out for delivery, ready to pick up or delivered, and a daily reminder for returns.' },
+  { id: 'sharing', label: 'Sharing', icon: 'users', sub: 'Let your partner or everyone at home see your parcels, so whoever is home knows what is coming.' },
   { id: 'email', label: 'Email', icon: 'mail', sub: 'Tracking numbers found in your Pocket Mail, added for you or offered first.' },
   { id: 'apps', label: 'Connected apps', icon: 'layers', sub: 'Pocket Mail, Money, Wishlist, Inventory, Calendar, Tasks, Contacts and Documents.' },
   { id: 'ai', label: 'AI', icon: 'sparkles', sub: 'Who reads shipping emails the patterns miss: Pocket AI through Core, or your own OpenAI key.' },
@@ -67,6 +68,7 @@ export default function Settings() {
             {tab === 'general' && <General />}
             {tab === 'tracking' && <Tracking />}
             {tab === 'notifications' && <Notifications />}
+            {tab === 'sharing' && <SharingTab />}
             {tab === 'email' && <EmailTab />}
             {tab === 'apps' && <Integrations />}
             {tab === 'ai' && <AITab />}
@@ -207,6 +209,53 @@ function Notifications() {
         <button type="button" className="btn" onClick={now}><Icon name="refresh" size={15} />Send today's reminders now</button>
         {status('notify')}
       </div>
+    </div>
+  )
+}
+
+// "Ana", "Ana and Marko", "Ana, Marko and Iva"
+const names = (l: string[]) => l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`
+
+function SharingTab() {
+  const { settings, setSettings } = useApp()
+  const { toast } = useToast()
+  const { data: s, setData, error } = useAsync(() => api.get<Sharing>(`${V1}/sharing`), [])
+  if (error) return <div className="callout danger"><Icon name="alert" size={15} />{error}</div>
+  if (!s) return <Loading />
+  const save = async (patch: Partial<Pick<Sharing, 'share_with' | 'share_prices' | 'notify_shared'>>, msg = 'Saved') => {
+    try {
+      const n = await api.put<Sharing>(`${V1}/sharing`, patch)
+      setData(n)
+      if (settings) setSettings({ ...settings, share_with: n.share_with, share_prices: n.share_prices, notify_shared: n.notify_shared })
+      toast(msg); announceChange()
+    } catch (e) { toast(errMsg(e), 'err') }
+  }
+  const alone = s.choices.length <= 1 && !s.share_with
+  const who = names(s.sees_mine)
+  const reach = !s.share_with ? 'Only you see your parcels.' : s.sees_mine.length ? `${who} ${s.sees_mine.length === 1 ? 'sees' : 'see'} your parcels.` : 'This reaches nobody right now.'
+  return (
+    <div className="stack loose">
+      <Section title="Share my parcels" icon="share" sub="Everything you follow, now and later, shows in their Parcels too, with your name on it. They can follow it, ask the carrier now and mark it delivered when they take it in, and you get a push. Changing or deleting it stays with you.">
+        {alone ? <div className="callout info"><Icon name="users" size={15} /><div>{s.core
+          ? <>Nobody to share with yet. Make a space with your partner in Pocket Core (Settings → Spaces); everyone with an account at home is offered here too.</>
+          : <>Only you use Pocket Parcels here. Once an admin adds someone under <b>People</b>, you can share your parcels with them.</>}</div></div> : <>
+          <SettingRow title="With" help={reach}>
+            <Select ariaLabel="Share my parcels with" value={s.share_with} onChange={v => save({ share_with: v }, v ? 'Your parcels are shared' : 'Your parcels are yours alone again')}
+              options={s.choices.map(c => ({ value: c.value, label: c.label, hint: c.detail }))} />
+          </SettingRow>
+          <SettingRow title="Show what things cost" help="Prices and what each order cost. Payments, papers and your links to other Pocket apps always stay yours.">
+            <Switch checked={s.share_prices} disabled={!s.share_with} onChange={v => save({ share_prices: v })} label="Show what things cost" />
+          </SettingRow>
+          <p className="muted small">A present? Switch on “Keep it private” when you add the parcel, or on its page.{s.private > 0 ? ` ${plural(s.private, 'parcel')} kept private now.` : ''}</p>
+        </>}
+      </Section>
+      <Section title="Shared with you" icon="users" sub="Parcels other people share with you show in your lists with their name. A tracking number you follow yourself shows once, as yours.">
+        {s.shared_with_me.length === 0 ? <p className="muted small">Nobody shares their parcels with you yet.</p>
+          : <div className="share-who">{s.shared_with_me.map(x => <span key={x.name} className="badge shared-badge"><Icon name="users" size={11} />{x.name} · {x.on_the_way} on the way</span>)}</div>}
+        <SettingRow title="Notify me about theirs too" help={s.notify_configured ? 'Pushes for their parcels, by your own choices under Notifications: out for delivery, ready to pick up, delivered…' : 'Set where your pushes go under Notifications first.'}>
+          <Switch checked={s.notify_shared} onChange={v => save({ notify_shared: v })} label="Notify me about parcels shared with me" />
+        </SettingRow>
+      </Section>
     </div>
   )
 }

@@ -141,3 +141,26 @@ func (s *Store) SettingsUsers(ctx context.Context) ([]int64, error) {
 	}
 	return out, rows.Err()
 }
+
+// ShareRules lists every person who shares their parcels and with whom
+// (their share_with setting), by user id.
+func (s *Store) ShareRules(ctx context.Context) (map[int64]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT user_id, value FROM user_settings WHERE key = 'share_with'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		var v string
+		if json.Unmarshal([]byte(raw), &v) == nil && v != "" {
+			out[id] = v
+		}
+	}
+	return out, rows.Err()
+}

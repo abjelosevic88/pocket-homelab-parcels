@@ -21,6 +21,15 @@ export type Settings = ConnFields & {
   tasks_pickup: boolean; tasks_returns: boolean
   ai_provider: 'auto' | 'pocket' | 'openai'; ai_pocket_model: string; openai_api_key: string; openai_model: string; openai_base_url: string
   setup_complete: boolean; base_url: string
+  share_with: string; share_prices: boolean; notify_shared: boolean
+}
+
+// Settings → Sharing: who sees my parcels, and whose I see
+export interface ShareChoice { value: string; label: string; detail?: string }
+export interface Sharing {
+  share_with: string; share_prices: boolean; notify_shared: boolean
+  choices: ShareChoice[]; sees_mine: string[]; shared_with_me: { name: string; on_the_way: number; prices: boolean }[]
+  private: number; core: boolean; notify_configured: boolean
 }
 
 export type Status = 'pending' | 'info_received' | 'in_transit' | 'out_for_delivery' | 'pickup' | 'delivered' | 'exception' | 'returned' | 'expired'
@@ -36,7 +45,7 @@ export interface Parcel {
   price: number | null; extra_cost: number | null; currency: string
   status: Status; status_text: string; status_at: string; location: string
   expected_on: string; expected_until: string; expected_manual: boolean; delivered_at: string
-  return_by: string; return_state: ReturnState; notes: string; archived: boolean
+  return_by: string; return_state: ReturnState; notes: string; archived: boolean; private: boolean
   provider: string; checked_at: string; next_check_at: string; check_error: string
   source: string; external_id: string; mail_message_id: number | null
   wish_id: number | null; wish_title: string; money_tx_id: number | null; money_tx_label: string; extra_tx_id: number | null; inventory_item_id: number | null
@@ -47,10 +56,13 @@ export interface Parcel {
   carrier_name: string; status_label: string; tracking_url: string; url: string; stale: boolean; arrives_in: number | null
   mail_url?: string; wish_url?: string; money_url?: string; extra_url?: string; item_url?: string; task_url?: string; return_task_url?: string; contact_url?: string
   can_check: boolean; check_with?: string
+  // sharing: someone else's parcel (their name), or who else sees this one of mine
+  shared_by?: string; shared_with?: string[]
 }
 
 export interface Overview {
   date: string; needs_you: Parcel[]; on_the_way: Parcel[]; problems: Parcel[]; recent: Parcel[]; returns: Parcel[]; finds: number
+  shared?: boolean
   counts: { active: number; needs_you: number; on_the_way: number; problems: number; returns: number; delivered_month: number }
   tracking: { cainiao: boolean; seventeen: boolean }
 }

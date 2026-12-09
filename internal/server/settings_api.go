@@ -50,6 +50,7 @@ func (s *Server) publicSettings(ctx context.Context, u *store.User, st store.Set
 		"tasks_pickup": st.TasksPickup, "tasks_returns": st.TasksReturns,
 		"ai_provider": st.AIProvider, "ai_pocket_model": st.AIPocketModel, "openai_api_key": mask(st.OpenAIKey), "openai_model": st.OpenAIModel, "openai_base_url": st.OpenAIBaseURL,
 		"setup_complete": st.SetupComplete, "base_url": s.cfg.BaseURL,
+		"share_with": st.ShareWith, "share_prices": st.SharePrices, "notify_shared": st.NotifyShared,
 	}
 	for _, a := range pocketApps {
 		mode, via, detail := s.connStatus(ctx, u, st, a)
