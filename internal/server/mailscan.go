@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	core "github.com/abjelosevic88/pocket-homelab-core/sdk"
 	"github.com/abjelosevic88/pocket-homelab-parcels/internal/pocket"
 	"github.com/abjelosevic88/pocket-homelab-parcels/internal/store"
 	"github.com/abjelosevic88/pocket-homelab-parcels/internal/track"
@@ -44,7 +45,7 @@ func (s *Server) scanAllMail(ctx context.Context) {
 			}
 		}
 		cctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
-		if _, err := s.scanMail(cctx, uid); err != nil && !isNotConnected(err) {
+		if _, err := s.scanMail(cctx, uid, true); err != nil && !isNotConnected(err) {
 			s.log.Debug("mail scan", "user", uid, "err", err)
 		}
 		cancel()
@@ -57,11 +58,15 @@ type scanResult struct {
 	Found   int `json:"found"`   // new parcels waiting for an answer
 	Added   int `json:"added"`   // parcels added at once
 	Updated int `json:"updated"` // news for parcels already followed
+
+	auto    bool // the scan runs by itself, not because the person asked
+	noAIKey bool // Pocket AI refused this run's AI for want of an API key
 }
 
-// scanMail reads one person's new shipping emails.
-func (s *Server) scanMail(ctx context.Context, uid int64) (scanResult, error) {
-	var res scanResult
+// scanMail reads one person's new shipping emails. auto: the half-hourly
+// scan, which Pocket AI helps only on the person's Anthropic API key.
+func (s *Server) scanMail(ctx context.Context, uid int64, auto bool) (scanResult, error) {
+	res := scanResult{auto: auto}
 	s.mailMu.Lock()
 	defer s.mailMu.Unlock()
 	_ = s.store.CachePut(ctx, fmt.Sprintf("mailscan:%d:ran", uid), "1")
@@ -85,6 +90,7 @@ func (s *Server) scanMail(ctx context.Context, uid int64) (scanResult, error) {
 		}
 	}
 	newest := since
+	var held time.Time // the oldest email left for when AI may read it
 	seen := map[int64]bool{}
 	var msgs []pocket.Message
 	collect := func(category, q string) error {
@@ -139,8 +145,19 @@ func (s *Server) scanMail(ctx context.Context, uid int64) (scanResult, error) {
 			continue // try again next time
 		}
 		res.Read++
+		if s.readEmail(ctx, uid, st, *full, &res) {
+			// left unread for good: the next scans read it again, and AI
+			// helps once there is an API key (or on "Look through my
+			// email now"), as long as it is inside the first look's days
+			if t := track.ParseTime(m.Date); !t.IsZero() && t.After(time.Now().AddDate(0, 0, -days)) && (held.IsZero() || t.Before(held)) {
+				held = t
+			}
+			continue
+		}
 		_ = s.store.CachePut(ctx, doneKey, "read")
-		s.readEmail(ctx, uid, st, *full, &res)
+	}
+	if !held.IsZero() && held.Before(newest) {
+		newest = held
 	}
 	if newest.After(since) {
 		_ = s.store.CachePut(ctx, sinceKey, newest.UTC().Format(time.RFC3339))
@@ -153,15 +170,29 @@ func (s *Server) scanMail(ctx context.Context, uid int64) (scanResult, error) {
 	return res, nil
 }
 
-// readEmail takes in one shipping email.
-func (s *Server) readEmail(ctx context.Context, uid int64, st store.Settings, m pocket.MessageFull, res *scanResult) {
+// readEmail takes in one shipping email. It reports true when the email
+// needs AI that Pocket AI would not run (an automatic scan without the
+// person's Anthropic API key): the email is left to be read again.
+func (s *Server) readEmail(ctx context.Context, uid int64, st store.Settings, m pocket.MessageFull, res *scanResult) bool {
 	text := m.Text
 	if strings.TrimSpace(text) == "" {
 		text = track.PlainText(m.HTML)
 	}
 	ships := track.Extract(track.Email{Subject: m.Subject, FromName: m.From.Name, FromAddr: m.From.Addr, Text: text, HTML: m.HTML})
 	if len(ships) == 0 && s.aiExtract != nil {
-		if got, err := s.aiExtract(ctx, uid, mailText{Subject: m.Subject, From: firstNonEmpty(m.From.Name, m.From.Addr), Text: text}); err == nil {
+		if res.noAIKey {
+			return true // refused once this run: no use asking again
+		}
+		got, err := s.aiExtract(ctx, uid, mailText{Subject: m.Subject, From: firstNonEmpty(m.From.Name, m.From.Addr), Text: text}, res.auto)
+		if e, ok := core.IsAPIKeyRequired(err); ok {
+			res.noAIKey = true
+			s.noteAIKeyNeeded(ctx, uid, e)
+			return true
+		}
+		if err == nil && res.auto {
+			s.clearAIKeyNotice(ctx, uid)
+		}
+		if err == nil {
 			shop := track.ShopName(m.From.Name, m.From.Addr)
 			for _, g := range got {
 				if g.Shop == "" {
@@ -221,6 +252,7 @@ func (s *Server) readEmail(ctx context.Context, uid int64, st store.Settings, m 
 			res.Found++
 		}
 	}
+	return false
 }
 
 // orderWithoutNumber gives the email's tracking number to the parcel with
@@ -375,7 +407,7 @@ func (s *Server) handleDismissFind(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleScanMail(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
-	res, err := s.scanMail(ctx, actorID(ctx))
+	res, err := s.scanMail(ctx, actorID(ctx), false)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error(), "result": res})
 		return

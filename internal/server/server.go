@@ -41,7 +41,7 @@ type Server struct {
 	// tracking services; replaceable in tests
 	cainiao   cainiaoAPI
 	new17     func(key string) seventeenAPI
-	aiExtract func(ctx context.Context, uid int64, e mailText) ([]track.Shipment, error)
+	aiExtract func(ctx context.Context, uid int64, e mailText, background bool) ([]track.Shipment, error)
 
 	oidcMu sync.Mutex
 	oidc   *oidcProvider // for the issuer in use; rebuilt when it changes

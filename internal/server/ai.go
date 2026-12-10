@@ -37,9 +37,15 @@ func (s *Server) aiFor(ctx context.Context, uid int64, st store.Settings) (*ai.C
 
 func (s *Server) handleAIStatus(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	st, _ := s.store.GetSettings(ctx, actorID(ctx))
-	cl, used, why := s.aiFor(ctx, actorID(ctx), st)
-	writeJSON(w, http.StatusOK, map[string]any{"ready": cl != nil, "provider": used, "detail": why})
+	uid := actorID(ctx)
+	st, _ := s.store.GetSettings(ctx, uid)
+	cl, used, why := s.aiFor(ctx, uid, st)
+	out := map[string]any{"ready": cl != nil, "provider": used, "detail": why, "api_key": true, "setup_url": ""}
+	if cl != nil && used == "pocket" {
+		need, setup := s.aiKeyNeeded(ctx, uid, cl)
+		out["api_key"], out["setup_url"] = !need, setup
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
@@ -76,12 +82,17 @@ type mailText struct {
 }
 
 // extractWithAI asks the person's AI which parcels an email names. Numbers
-// that do not appear in the email are dropped.
-func (s *Server) extractWithAI(ctx context.Context, uid int64, e mailText) ([]track.Shipment, error) {
+// that do not appear in the email are dropped. background: the email scan
+// runs by itself (not "Look through my email now"), so Pocket AI needs the
+// person's Anthropic API key for it.
+func (s *Server) extractWithAI(ctx context.Context, uid int64, e mailText, background bool) ([]track.Shipment, error) {
 	st, _ := s.store.GetSettings(ctx, uid)
 	c, _, why := s.aiFor(ctx, uid, st)
 	if c == nil {
 		return nil, &notConnected{"AI: " + firstNonEmpty(why, "not set up")}
+	}
+	if background {
+		c = c.Background()
 	}
 	text := e.Text
 	if len(text) > 6000 {

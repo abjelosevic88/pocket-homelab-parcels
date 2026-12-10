@@ -11,6 +11,9 @@ import { Icon } from '../components/icons'
 import { Select } from '../components/Select'
 import { ShortcutsSheet } from '../components/ShortcutsSheet'
 import { PocketModelSelect } from '../components/PocketModelSelect'
+import { AIKeyNote, useAIKey } from '../components/AIKeyNote'
+
+const MAIL_AI_KEY = 'Reading tracking numbers from shipping emails by itself needs an Anthropic API key in Pocket AI when the number isn’t found without AI.'
 
 type TabId = 'general' | 'tracking' | 'notifications' | 'sharing' | 'email' | 'apps' | 'ai' | 'profile' | 'people' | 'tokens' | 'data' | 'about'
 
@@ -260,9 +263,15 @@ function SharingTab() {
   )
 }
 
+/** Switching mail scan on without an API key says so at once, too. */
+function keyToast(aiKey: { need: boolean; setupUrl: string }, toast: ReturnType<typeof useToast>['toast']) {
+  if (aiKey.need) toast(MAIL_AI_KEY, 'ok', aiKey.setupUrl ? { label: 'Set it up', run: () => { window.open(aiKey.setupUrl, '_blank', 'noopener') } } : undefined)
+}
+
 function EmailTab() {
   const { f, setF, save, busy } = useSettingsForm()
   const { toast } = useToast()
+  const aiKey = useAIKey()
   const [scanning, setScanning] = useState(false)
   if (!f) return <Loading />
   const coreOn = f.core_configured && f.core_registered !== false
@@ -278,7 +287,8 @@ function EmailTab() {
     <div className="stack loose">
       {!f.mail_configured && <div className="callout info"><Icon name="mail" size={15} /><div>Pocket Mail is not connected{f.mail_detail ? ` (${f.mail_detail})` : ''}. Connect it under Connected apps. {!coreOn && <CoreHint />}</div></div>}
       <Section title="Shipping emails" icon="mail" sub="Every half hour Pocket Parcels reads your new receipts and shipping updates in Pocket Mail (never anything else), finds tracking numbers, and turns “delivered” and “ready for pick-up” emails into steps of the parcels you follow.">
-        <SettingRow title="Look through new email"><Switch checked={f.mail_scan} disabled={!f.mail_configured} onChange={v => setF({ ...f, mail_scan: v })} label="Look through email" /></SettingRow>
+        <SettingRow title="Look through new email"><Switch checked={f.mail_scan} disabled={!f.mail_configured} onChange={v => { setF({ ...f, mail_scan: v }); if (v) keyToast(aiKey, toast) }} label="Look through email" /></SettingRow>
+        {aiKey.need && <AIKeyNote text={MAIL_AI_KEY} setupUrl={aiKey.setupUrl} />}
         <SettingRow title="Add found parcels at once" help="Off: they wait under Found in email for you to add or ignore. On: they are followed right away.">
           <Switch checked={f.mail_auto_add} disabled={!f.mail_configured} onChange={v => setF({ ...f, mail_auto_add: v })} label="Add at once" /></SettingRow>
         <SettingRow title="The first look goes back" help="How far back the first look reaches; after that only new email is read.">
@@ -310,6 +320,7 @@ function Integrations() {
   const { f, setF, save, busy } = useSettingsForm()
   const { run, status } = useTester()
   const { toast } = useToast()
+  const aiKey = useAIKey()
   if (!f) return <Loading />
   const coreOn = f.core_configured && f.core_registered !== false
   const eff = (m: ConnMode): ConnMode => !coreOn && m === 'core' ? 'off' : m
@@ -331,7 +342,8 @@ function Integrations() {
                 <Field label="API token" help={a.token}><input value={f[`${a.slug}_token`]} onChange={e => set(`${a.slug}_token`, e.target.value)} autoComplete="off" /></Field>
               </div>} />
             {a.slug === 'mail' && on && <div className="mt">
-              <SettingRow title="Look through new email" help="Settings → Email has the rest."><Switch checked={f.mail_scan} disabled={!via} onChange={v => save({ mail_scan: v })} label="Look through email" /></SettingRow>
+              <SettingRow title="Look through new email" help="Settings → Email has the rest."><Switch checked={f.mail_scan} disabled={!via} onChange={v => { save({ mail_scan: v }); if (v) keyToast(aiKey, toast) }} label="Look through email" /></SettingRow>
+              {aiKey.need && <AIKeyNote text={MAIL_AI_KEY} setupUrl={aiKey.setupUrl} />}
             </div>}
             {a.slug === 'money' && on && via && <MoneyOptions f={f} setF={setF} save={save} />}
             {a.slug === 'wishlist' && on && <div className="mt">
