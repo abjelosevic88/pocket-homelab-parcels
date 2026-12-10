@@ -230,7 +230,9 @@ func TestSharingWithCoreSpaces(t *testing.T) {
 			return
 		}
 		who := r.URL.Query().Get("user")
-		m := func(n string) map[string]string { return map[string]string{"email": strings.ToLower(n) + "@example.com", "name": n + " Smith"} }
+		m := func(n string) map[string]string {
+			return map[string]string{"email": strings.ToLower(n) + "@example.com", "name": n + " Smith"}
+		}
 		fc.mu.Lock()
 		left := fc.aliceLeft
 		fc.mu.Unlock()
