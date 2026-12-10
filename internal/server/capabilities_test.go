@@ -37,7 +37,7 @@ func newCapTestApp(t *testing.T, tweak func(*config.Config)) (*app, *countingCai
 }
 
 // fakeCapCore is a Pocket Core that vouches for link tokens
-// pcx_<alice|bob>_<search|day|widget|capture|read|write> from Pocket Hub
+// pcx_<alice|bob>_<search|day|widget|capture|waiting|decide|read|write> from Pocket Hub
 // and remembers the manifest Parcels registers with.
 type fakeCapCore struct {
 	*httptest.Server
@@ -49,7 +49,7 @@ func newCapApp(t *testing.T) (*app, *fakeCapCore) {
 	t.Helper()
 	fc := &fakeCapCore{}
 	scopes := map[string]string{"search": core.ScopeSearch, "day": core.ScopeDay, "widget": core.ScopeWidget, "capture": core.ScopeCapture,
-		"read": "parcels:read", "write": "parcels:write"}
+		"waiting": core.ScopeWaiting, "decide": core.ScopeDecide, "read": "parcels:read", "write": "parcels:write"}
 	fc.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -402,8 +402,13 @@ func TestManifestCapabilities(t *testing.T) {
 	// the capabilities sit at the top of the manifest
 	search, _ := m["search"].(map[string]any)
 	capture, _ := m["capture"].(map[string]any)
-	if search == nil || m["day"] == nil || m["widget"] == nil || capture == nil {
+	waiting, _ := m["waiting"].(map[string]any)
+	if search == nil || m["day"] == nil || m["widget"] == nil || capture == nil || waiting == nil {
 		t.Fatalf("capabilities: %v", m)
+	}
+	if b, _ := json.Marshal(waiting["kinds"]); !strings.Contains(string(b), `"kind":"email"`) || !strings.Contains(string(b), `"kind":"pickup"`) || !strings.Contains(string(b), `"kind":"problem"`) ||
+		!strings.Contains(string(b), `"action":"add"`) || strings.Contains(string(b), "danger") {
+		t.Errorf("waiting kinds: %s", b)
 	}
 	if b, _ := json.Marshal(search["bangs"]); string(b) != `["parcels","parcel","track"]` {
 		t.Errorf("bangs: %s", b)
@@ -415,7 +420,7 @@ func TestManifestCapabilities(t *testing.T) {
 	for _, o := range m["offers"].([]any) {
 		offers[o.(map[string]any)["scope"].(string)] = true
 	}
-	for _, sc := range []string{core.ScopeSearch, core.ScopeDay, core.ScopeWidget, core.ScopeCapture, "parcels:read", "parcels:write"} {
+	for _, sc := range []string{core.ScopeSearch, core.ScopeDay, core.ScopeWidget, core.ScopeCapture, core.ScopeWaiting, core.ScopeDecide, "parcels:read", "parcels:write"} {
 		if !offers[sc] {
 			t.Errorf("no %s offer in %v", sc, offers)
 		}

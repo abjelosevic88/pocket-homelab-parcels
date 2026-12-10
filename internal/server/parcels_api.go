@@ -463,18 +463,30 @@ func (s *Server) handleUpdateParcel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "a parcel needs a tracking number or a name")
 		return
 	}
-	st, _ := s.store.GetSettings(ctx, uid)
-	if keys["status"] && p.Status != before.Status {
-		s.statusByHand(p, before.Status)
-	}
-	p.Provider = s.providerFor(st, *p)
-	if err := s.store.UpdateParcel(ctx, uid, p); err != nil {
+	if err := s.saveChanges(ctx, uid, before, p, keys); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeErr(w, http.StatusConflict, "you already follow this tracking number in another parcel")
 			return
 		}
 		s.fail(w, err, "update parcel")
 		return
+	}
+	p, _ = s.store.GetParcel(ctx, uid, p.ID)
+	writeJSON(w, http.StatusOK, s.detail(ctx, uid, p))
+}
+
+// saveChanges saves a parcel the person changed (keys: what they sent, already
+// applied to p; before: as it was) and does what the change calls for: the
+// events and tasks of a new status, the wish marked bought, a first check of
+// a new number, the calendar.
+func (s *Server) saveChanges(ctx context.Context, uid int64, before store.Parcel, p *store.Parcel, keys map[string]bool) error {
+	st, _ := s.store.GetSettings(ctx, uid)
+	if keys["status"] && p.Status != before.Status {
+		s.statusByHand(p, before.Status)
+	}
+	p.Provider = s.providerFor(st, *p)
+	if err := s.store.UpdateParcel(ctx, uid, p); err != nil {
+		return err
 	}
 	if p.Status != before.Status {
 		s.afterStatus(ctx, uid, before, p, "manual")
@@ -489,8 +501,7 @@ func (s *Server) handleUpdateParcel(w http.ResponseWriter, r *http.Request) {
 		s.checkSoon(uid, p.ID)
 	}
 	s.syncCalendarSoon(uid)
-	p, _ = s.store.GetParcel(ctx, uid, p.ID)
-	writeJSON(w, http.StatusOK, s.detail(ctx, uid, p))
+	return nil
 }
 
 // statusByHand fills in what a status chosen by the person implies.
@@ -552,29 +563,42 @@ func (s *Server) handleDelivered(w http.ResponseWriter, r *http.Request) {
 	} else if validDate(in.At) && in.At != "" {
 		at, _ = time.ParseInLocation("2006-01-02 15:04", in.At+" 12:00", time.Local)
 	}
-	if p.Status != track.StatusDelivered {
-		before := *p
-		ev := track.Event{At: at.Format(time.RFC3339), Status: track.StatusDelivered, Description: "Delivered (marked by you)"}
-		if by != nil {
-			ev.Description = "Delivered (marked by " + firstName(*userFrom(ctx)) + ")"
-		}
-		_, _ = s.addEvents(ctx, uid, p, "manual", []track.Event{ev})
-		p.Status, p.StatusText, p.StatusAt, p.DeliveredAt, p.Location = track.StatusDelivered, ev.Description, ev.At, ev.At, ""
-		if err := s.store.UpdateParcel(ctx, uid, p); err != nil {
-			s.fail(w, err, "delivered")
-			return
-		}
-		s.afterStatus(ctx, uid, before, p, "manual")
-		if by != nil {
-			// the owner hears that it came, and the others it is shared with
-			st, _ := s.store.GetSettings(ctx, uid)
-			s.pushStatus(ctx, uid, st, p)
-			s.pushSharedSoon(uid, *p, actorID(ctx))
-		}
-		s.syncCalendarSoon(uid)
+	if err := s.markDelivered(ctx, p, by, at); err != nil {
+		s.fail(w, err, "delivered")
+		return
 	}
 	p, _ = s.store.GetParcel(ctx, uid, p.ID)
 	writeJSON(w, http.StatusOK, s.detailFor(ctx, p, by))
+}
+
+// markDelivered is "It's here": the parcel is delivered at that time, with a
+// step that says who marked it (by: the person it is shared with, nil for
+// the owner), and what a delivery calls for follows. A parcel delivered
+// already is left as it is.
+func (s *Server) markDelivered(ctx context.Context, p *store.Parcel, by *sharer, at time.Time) error {
+	if p.Status == track.StatusDelivered {
+		return nil
+	}
+	uid := p.UserID
+	before := *p
+	ev := track.Event{At: at.Format(time.RFC3339), Status: track.StatusDelivered, Description: "Delivered (marked by you)"}
+	if by != nil {
+		ev.Description = "Delivered (marked by " + firstName(*userFrom(ctx)) + ")"
+	}
+	_, _ = s.addEvents(ctx, uid, p, "manual", []track.Event{ev})
+	p.Status, p.StatusText, p.StatusAt, p.DeliveredAt, p.Location = track.StatusDelivered, ev.Description, ev.At, ev.At, ""
+	if err := s.store.UpdateParcel(ctx, uid, p); err != nil {
+		return err
+	}
+	s.afterStatus(ctx, uid, before, p, "manual")
+	if by != nil {
+		// the owner hears that it came, and the others it is shared with
+		st, _ := s.store.GetSettings(ctx, uid)
+		s.pushStatus(ctx, uid, st, p)
+		s.pushSharedSoon(uid, *p, actorID(ctx))
+	}
+	s.syncCalendarSoon(uid)
+	return nil
 }
 
 // handleAddEvent adds a step by hand (or from another app): "Picked up from
@@ -876,16 +900,8 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 	out := map[string][]line{"today": {}, "pickup": {}, "problems": {}, "on_the_way": {}, "returns_due": {}, "delivered_today": {}}
 	for _, p := range active {
 		v := l.view(p)
-		switch {
-		case p.Status == track.StatusPickup:
-			out["pickup"] = append(out["pickup"], mk(v))
-		case p.Status == track.StatusOutForDelivery || (v.ArrivesIn != nil && *v.ArrivesIn == 0):
-			out["today"] = append(out["today"], mk(v))
-		case p.Status == track.StatusException || v.Stale:
-			out["problems"] = append(out["problems"], mk(v))
-		default:
-			out["on_the_way"] = append(out["on_the_way"], mk(v))
-		}
+		pile := summaryPile(v)
+		out[pile] = append(out[pile], mk(v))
 	}
 	returns, _, _ := s.store.ListParcels(ctx, uid, store.ParcelFilter{View: "returns"})
 	for _, p := range returns {
@@ -903,6 +919,22 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		"today": len(out["today"]), "pickup": len(out["pickup"]), "problems": len(out["problems"]), "on_the_way": len(out["on_the_way"]),
 		"returns_due": len(out["returns_due"]), "delivered_today": len(out["delivered_today"]), "emails_to_check": s.store.CountFinds(ctx, uid)},
 		"parcels": out})
+}
+
+// summaryPile is the pile of the summary a parcel still on its way is in:
+// "pickup" (it waits at a pick-up point), "today" (out for delivery, or
+// expected today), "problems" (a problem, or no news for a while) or
+// "on_the_way". The waiting list (waiting.go) reads the same piles.
+func summaryPile(v parcelView) string {
+	switch {
+	case v.Status == track.StatusPickup:
+		return "pickup"
+	case v.Status == track.StatusOutForDelivery || (v.ArrivesIn != nil && *v.ArrivesIn == 0):
+		return "today"
+	case v.Status == track.StatusException || v.Stale:
+		return "problems"
+	}
+	return "on_the_way"
 }
 
 // handleDay is one day for a journal (Pocket Day): what was delivered,

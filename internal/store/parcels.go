@@ -669,7 +669,18 @@ func (s *Store) GetFind(ctx context.Context, uid, id int64) (*Find, error) {
 
 // SetFindState answers a find.
 func (s *Store) SetFindState(ctx context.Context, uid, id int64, state string, parcel *int64) error {
-	res, err := s.DB.ExecContext(ctx, `UPDATE mail_finds SET state = ?, parcel_id = COALESCE(?, parcel_id) WHERE id = ? AND user_id = ?`, state, nullI(parcel), id, uid)
+	return s.InTx(ctx, func(tx *sql.Tx) error { return AnswerFind(ctx, tx, uid, id, state, parcel, false) })
+}
+
+// AnswerFind answers a find in a transaction that does more with the answer
+// (adds its parcel, keeps a receipt). waiting: only a find that still waits
+// for its answer; one answered already is ErrNotFound, like someone else's.
+func AnswerFind(ctx context.Context, tx *sql.Tx, uid, id int64, state string, parcel *int64, waiting bool) error {
+	q := `UPDATE mail_finds SET state = ?, parcel_id = COALESCE(?, parcel_id) WHERE id = ? AND user_id = ?`
+	if waiting {
+		q += ` AND state = 'new'`
+	}
+	res, err := tx.ExecContext(ctx, q, state, nullI(parcel), id, uid)
 	if err != nil {
 		return err
 	}

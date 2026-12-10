@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -313,8 +314,9 @@ func (s *Server) mailNews(ctx context.Context, uid int64, p *store.Parcel, sh tr
 	return changed
 }
 
-// parcelFromFind adds the parcel an email named.
-func (s *Server) parcelFromFind(ctx context.Context, uid int64, st store.Settings, f store.Find) (*store.Parcel, error) {
+// parcelFromFind adds the parcel an email named. The after hooks run in the
+// transaction that adds it, with the parcel (its id is set).
+func (s *Server) parcelFromFind(ctx context.Context, uid int64, st store.Settings, f store.Find, after ...func(*sql.Tx, *store.Parcel) error) (*store.Parcel, error) {
 	p := store.Parcel{Title: f.Title, TrackingNumber: f.TrackingNumber, Carrier: f.Carrier, Direction: "in", Shop: f.Shop, OrderNumber: f.OrderNumber,
 		Currency: st.Currency, Status: track.StatusPending, Source: "mail", MailMessageID: &f.MailMessageID, OrderedOn: localDate(f.ReceivedAt)}
 	if p.Carrier == "" {
@@ -323,7 +325,11 @@ func (s *Server) parcelFromFind(ctx context.Context, uid int64, st store.Setting
 	if f.StatusHint != "" && !track.Final(f.StatusHint) {
 		p.Status, p.StatusText, p.StatusAt = f.StatusHint, "Email from "+firstNonEmpty(f.Shop, f.FromAddr)+": "+f.Subject, f.ReceivedAt
 	}
-	created, err := s.createParcel(ctx, uid, &p, st)
+	hooks := make([]func(*sql.Tx) error, 0, len(after))
+	for _, h := range after {
+		hooks = append(hooks, func(tx *sql.Tx) error { return h(tx, &p) })
+	}
+	created, err := s.createParcel(ctx, uid, &p, st, hooks...)
 	if err != nil {
 		return nil, err
 	}
@@ -379,19 +385,31 @@ func (s *Server) handleAddFind(w http.ResponseWriter, r *http.Request) {
 	if sh := strings.TrimSpace(in.Shop); sh != "" {
 		f.Shop = sh
 	}
-	if old, err := s.store.ParcelByNumber(ctx, uid, f.TrackingNumber); err == nil {
-		_ = s.store.SetFindState(ctx, uid, f.ID, "added", &old.ID)
-		writeJSON(w, http.StatusOK, s.detail(ctx, uid, old))
-		return
-	}
-	st, _ := s.store.GetSettings(ctx, uid)
-	p, err := s.parcelFromFind(ctx, uid, st, *f)
+	p, created, err := s.addFind(ctx, uid, *f, func(tx *sql.Tx, p *store.Parcel, _ bool) error {
+		return store.AnswerFind(ctx, tx, uid, f.ID, "added", &p.ID, false)
+	})
 	if err != nil {
 		s.fail(w, err, "add parcel")
 		return
 	}
-	_ = s.store.SetFindState(ctx, uid, f.ID, "added", &p.ID)
-	writeJSON(w, http.StatusCreated, s.detail(ctx, uid, p))
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, s.detail(ctx, uid, p))
+}
+
+// addFind is Add on a find: the parcel its email names is followed from now
+// on, or, when its number is followed already, the email goes with that
+// parcel (created false). answer writes the find's answer in the same
+// transaction, so a parcel is never added without it.
+func (s *Server) addFind(ctx context.Context, uid int64, f store.Find, answer func(tx *sql.Tx, p *store.Parcel, created bool) error) (*store.Parcel, bool, error) {
+	if old, err := s.store.ParcelByNumber(ctx, uid, f.TrackingNumber); err == nil {
+		return old, false, s.store.InTx(ctx, func(tx *sql.Tx) error { return answer(tx, old, false) })
+	}
+	st, _ := s.store.GetSettings(ctx, uid)
+	p, err := s.parcelFromFind(ctx, uid, st, f, func(tx *sql.Tx, p *store.Parcel) error { return answer(tx, p, true) })
+	return p, err == nil, err
 }
 
 func (s *Server) handleDismissFind(w http.ResponseWriter, r *http.Request) {

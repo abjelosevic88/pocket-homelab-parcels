@@ -5,7 +5,7 @@
     "sdk/actions.go": "6866205ce3b51757f12096421114711396bfa7c2aadb8ee9490626845c64bf0c",
     "sdk/addons.go": "2654146b93eadd4adaf995e477c7a486c95da2382cc87f4bbfb2a236a0ea1bfe",
     "sdk/ask.go": "d0c40c0a92641bbb64876b704e1b80e147105082d31cd24c7ce70ee207a803cf",
-    "sdk/capabilities.go": "bd752d2df416ef154fe503e9e1ece626056588fe38f59d93b30cdcc41f2cd301",
+    "sdk/capabilities.go": "01433e70b2ea8566b103c50221ea7eabf7709618b850fd998f4cca6bf50bdd45",
     "sdk/changes.go": "4613d32aefc8a815d3edeedebaef53cfd2a09f2beca0aef7fe3efb2d69be0e11",
     "sdk/files.go": "214a9ee704e9f8423b62dcbfff6c3d723ed6b3753ea42aef8309bc0a0fa7a9a4",
     "sdk/homelab.go": "d0c5ff193cf3ce277bb534580d0337a67a7ef28cb927eb769f1be366de224373",

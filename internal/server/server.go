@@ -37,6 +37,7 @@ type Server struct {
 	trackMu sync.Mutex // one tracking round at a time
 	mailMu  sync.Mutex // one email scan at a time
 	moneyMu sync.Mutex // Pocket Money bookings are serialized
+	waitMu  sync.Mutex // one decision from the waiting list at a time
 
 	// tracking services; replaceable in tests
 	cainiao   cainiaoAPI

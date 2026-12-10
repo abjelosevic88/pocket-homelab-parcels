@@ -35,7 +35,7 @@ var portable = &core.Portable{
 
 // capabilities is what Pocket Search, Pocket Day and Pocket Hub may do here
 // (docs/capabilities.md in pocket-homelab-core); Register adds the pocket:*
-// offers, capabilities.go answers them.
+// offers, capabilities.go answers them (waiting.go what waits for the person).
 var capabilities = core.Capabilities{
 	Search: &core.Searchable{What: "Your parcels, by name, shop, carrier, tracking number and notes", Kinds: []string{"delivery", "sent"},
 		Bangs: []string{"parcels", "parcel", "track"}},
@@ -43,6 +43,19 @@ var capabilities = core.Capabilities{
 	Widget: &core.Widget{Title: "Parcels", What: "What is on its way, what arrives first, and what has a problem or no news"},
 	Capture: &core.QuickCapture{Kinds: []core.CaptureKind{{Kind: "parcel", Label: "Parcel", What: "A delivery to follow, from its tracking number",
 		Fields: []string{"title"}}}},
+	Waiting: &core.WaitingList{What: "Shipping emails to add or ignore, parcels to pick up and parcels with a problem", Kinds: []core.WaitingKind{
+		{Kind: waitEmail, One: "shipping email", Many: "shipping emails", Actions: []core.WaitingAction{
+			{Action: "add", Label: "Track it", What: "Adds the parcel the email names to the ones you follow", Style: "primary"},
+			{Action: "dismiss", Label: "Not a parcel", What: "Ignores the email; it stays under Already handled in Found in your email, where it can still be added"},
+		}},
+		{Kind: waitPickup, One: "parcel to pick up", Many: "parcels to pick up", Actions: []core.WaitingAction{
+			{Action: "delivered", Label: "Picked up", What: "Marks the parcel delivered", Style: "primary"},
+		}},
+		{Kind: waitProblem, One: "parcel with a problem", Many: "parcels with a problem", Actions: []core.WaitingAction{
+			{Action: "delivered", Label: "It’s here", What: "Marks the parcel delivered", Style: "primary"},
+			{Action: "archive", Label: "Archive", What: "Takes the parcel off your list and keeps it in the Archive, where it can be put back"},
+		}},
+	}},
 }
 
 type linkRoute struct {

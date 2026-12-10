@@ -133,6 +133,8 @@ func (s *Server) Router() http.Handler {
 			r.Get("/pocket/day/{date}", core.DayHandler(s.pocketDay))
 			r.Get("/pocket/widget", core.WidgetHandler(s.pocketWidget))
 			r.Post("/pocket/capture", capabilities.Capture.CaptureHandler(s.pocketCapture))
+			r.Get("/pocket/waiting", capabilities.Waiting.WaitingHandler(s.pocketWaiting))
+			r.Post("/pocket/waiting", capabilities.Waiting.DecideHandler(s.pocketDecide))
 		})
 	})
 
