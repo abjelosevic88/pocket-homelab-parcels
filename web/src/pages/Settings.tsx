@@ -13,7 +13,8 @@ import { ShortcutsSheet } from '../components/ShortcutsSheet'
 import { PocketModelSelect } from '../components/PocketModelSelect'
 import { AIKeyNote, useAIKey } from '../components/AIKeyNote'
 
-const MAIL_AI_KEY = 'Reading tracking numbers from shipping emails by itself needs an Anthropic API key in Pocket AI when the number isn’t found without AI.'
+const MAIL_AI_KEY = 'Reading tracking numbers from shipping emails by itself needs an API key (Anthropic, OpenAI or Google) in Pocket AI when the number isn’t found without AI.'
+const MAIL_AI_KEY_SHORT = 'Reading tracking numbers from shipping emails by itself needs an AI API key in Pocket AI when the number isn’t found without AI.'
 
 type TabId = 'general' | 'tracking' | 'notifications' | 'sharing' | 'email' | 'apps' | 'ai' | 'profile' | 'people' | 'tokens' | 'data' | 'about'
 
@@ -265,7 +266,7 @@ function SharingTab() {
 
 /** Switching mail scan on without an API key says so at once, too. */
 function keyToast(aiKey: { need: boolean; setupUrl: string }, toast: ReturnType<typeof useToast>['toast']) {
-  if (aiKey.need) toast(MAIL_AI_KEY, 'ok', aiKey.setupUrl ? { label: 'Set it up', run: () => { window.open(aiKey.setupUrl, '_blank', 'noopener') } } : undefined)
+  if (aiKey.need) toast(MAIL_AI_KEY_SHORT, 'ok', aiKey.setupUrl ? { label: 'Set it up', run: () => { window.open(aiKey.setupUrl, '_blank', 'noopener') } } : undefined)
 }
 
 function EmailTab() {
